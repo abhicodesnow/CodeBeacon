@@ -6,3 +6,5 @@ docker-volumes/
 *.csv
 *.joblib
 .env
+__pycache__/
+*.pyc

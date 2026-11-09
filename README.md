@@ -1,152 +1,144 @@
-# CodeBeacon 
+# CodeBeacon — AI Code Forensics & Isolated Execution Sandbox
 
-CodeBeacon is an advanced, cloud-based SaaS platform designed to help developers and teams analyze the quality of their source code. By bridging the gap between traditional static analysis techniques and custom Machine Learning models trained on vast open-source repositories, CodeBeacon provides deep, predictive insights into codebase health.
-
-**Author:** Abhinav Jha
+CodeBeacon is a full-stack static analysis, machine learning code risk prediction, and multi-language execution sandbox engineered for competitive programmers and systems developers[cite: 1]. It combines deterministic Abstract Syntax Tree (AST) forensics, a local Random Forest classifier, LLM-assisted diagnostic reviews, and a resource-capped Linux execution environment inside a modern web IDE[cite: 1, 9].
 
 ---
 
-##  Core Features
+## System Architecture & Engineering Design
 
-CodeBeacon moves beyond simple linting by utilizing a multi-model ML pipeline to predict critical code metrics:
-
-*   **Bug Probability:** Evaluates structural patterns and outputs a 0-100% likelihood of hidden bugs.
-*   **Code Maintainability:** Scores the overall health and readability of the codebase on a scale of 0-100.
-*   **Code Complexity:** Analyzes cyclomatic complexity, nested loops, and inheritance depth to output a Low, Medium, or High prediction.
-*   **Security Risk:** Assesses potential vulnerabilities and outputs a Low, Medium, or High risk level.
-
-### Platform Capabilities
-*   **Seamless Ingestion:** Import repositories via GitHub OAuth integration or upload ZIP files manually.
-*   **Multi-Language Support:** Full analysis support for Python, Java, C++, JavaScript, and TypeScript (with Go and Rust planned for the future).
-*   **Team Collaboration:** Granular Role-Based Access Control (Owner, Admin, Developer, Viewer) for shared organizational repositories.
-*   **Rich Reporting:** Export detailed analysis metrics, graphs, and ML predictions in PDF, JSON, and CSV formats.
-*   **Developer API:** Robust REST API with JWT authentication and rate limiting for external integrations.
-
----
-
-##  Technology Stack
-
-CodeBeacon is built using a modern, scalable monorepo architecture managed by **pnpm workspaces**.
-
-**Frontend:**
-*   Next.js (App Router) & React
-*   TypeScript & Tailwind CSS
-*   shadcn/ui, TanStack Query, Zustand, React Hook Form, Zod
-
-**Backend & ML:**
-*   FastAPI (Python)
-*   scikit-learn, XGBoost, Random Forest, LightGBM
-*   Background processing via Redis Queue and Celery/Dramatiq
-
-**Database & Infrastructure:**
-*   PostgreSQL with Drizzle ORM
-*   Docker & Docker Compose for local dev and orchestration
-*   AWS S3 (Storage) and AWS ECS/EC2 (Deployment)
-
----
-
-##  Monorepo Architecture
-
-The workspace is strictly organized to separate concerns between the client, API, machine learning services, and shared packages:
+CodeBeacon is structured as a Turborepo/pnpm monorepo with a clear separation between local machine learning inference, static AST parsing, and cloud LLM code reviews[cite: 1, 9]:
 
 ```text
-code-beacon/
+CodeBeacon/
 ├── apps/
-│   ├── web/                # Next.js Frontend App
-│   └── api/                # FastAPI Backend Web Server
-├── services/
-│   ├── ml-service/         # Dedicated Machine Learning Service
-│   └── worker/             # Background Task Processor (Redis Queue)
+│   ├── web/                  # Next.js 16 App Router, React 19, Tailwind CSS, Monaco IDE
+│   │   ├── components/       # AuthModal, ProfileSettingsModal, UserWidget
+│   │   ├── src/app/          # Main IDE (page.tsx), Server Actions (actions.ts), Share Route (/scan/[id])
+│   │   └── utils/supabase/   # Supabase SSR & Browser OAuth clients
+│   └── api/                  # FastAPI Engine, Lizard AST Parser, ARQ Worker, Execution Sandbox
+│       ├── main.py           # REST API (/analyze, /execute, /refactor, /analyze/async, /health)
+│       ├── worker.py         # AST Forensics, Random Forest Inference, Groq Llama-3.3 Review
+│       ├── requirements.txt  # Python dependencies
+│       └── Dockerfile        # Multi-language compiler container (g++, rustc, javac, node, python3)
 ├── packages/
-│   ├── ui/                 # Shared React Components (shadcn/ui)
-│   ├── config/             # Shared Configurations
-│   ├── types/              # Global TypeScript Definitions
-│   ├── utils/              # Shared Helper Functions
-│   ├── database/           # Drizzle ORM Schemas & Migrations
-│   ├── eslint-config/      # Standardized Linting Rules
-│   └── tsconfig/           # Standardized TypeScript Configs
-├── docker/                 # Nginx, PostgreSQL, Redis Configurations
-├── docs/                   # Project Documentation
-├── scripts/                # Utility & CI/CD Scripts
-└── .github/                # GitHub Actions Workflows
+│   ├── database/             # Drizzle ORM PostgreSQL schema, client, and SQL migrations
+│   ├── ml/                   # Scikit-learn Random Forest dataset generator & training pipeline
+│   └── tsconfig/             # Shared TypeScript configurations
+├── bug_probability_rf.joblib # Serialized 6-feature Random Forest model weights
+└── docker-compose.yml        # Local PostgreSQL 15 and Redis 7 services
 ```
 
 ---
 
-## Local Initialization Guide
+## Core Capabilities
 
-Follow these steps to set up the CodeBeacon monorepo on your local development machine. 
+### 1. Multi-Language Static & AST Forensics
+* **Supported Languages:** C++ (`g++`), Python (`python3`), Java (`javac`/`java`), JavaScript (`node`), and Rust (`rustc`)[cite: 1].
+* **Function-Level Hotspot Extraction:** Uses `lizard` and Python's `ast` module to compute per-function Cyclomatic Complexity (CCN), Non-Commenting Lines of Code (NLOC), token count, parameter count, and exact line ranges (`start_line` to `end_line`)[cite: 1, 9].
+* **Line-Level Static Hazard Detection:** Scans source code line-by-line for unsafe C buffer operations (`gets`, `strcpy`, `strcat`, `sprintf`), raw unfreed heap allocations (`new` without `delete` or smart pointers), 32-bit signed integer overflows near 64-bit constants (`1e18`, `LLONG_MAX`), unbuffered C++ I/O (`cin` without `ios::sync_with_stdio(false)`, `endl` flushes), explicit division by zero, and unsafe dynamic execution (`eval`, `exec`)[cite: 1, 9].
+* **Asymptotic Big-O Estimation:** Infers Time Complexity ($O(1)$, $O(N)$, $O(N \log N)$, $O(N^2)$, $O(N^k)$, $O(2^N)$) and Space Complexity from loop nesting depth, sorting calls, heap/tree data structures, multidimensional allocations, and recursive call graphs.
+
+### 2. Local Machine Learning Bug Probability & Risk Attribution
+* **6-Feature Random Forest Classifier:** Evaluates code correctness locally using `scikit-learn` (`bug_probability_rf.joblib`) across six extracted features[cite: 1, 9]:
+  1. Non-Commenting Lines of Code (`loc`)
+  2. Peak/Total Cyclomatic Complexity (`cyclomatic_complexity`)
+  3. Token Count (`token_count`)
+  4. Maximum Function Parameters (`max_params`)
+  5. Control-Flow Nesting Depth (`max_depth`)
+  6. Static Hazard Count (`len(diagnostics)`)
+* **Maintainability Index (0–100):** Computed via the Halstead Volume and Cyclomatic Complexity formula:
+  $$MI = \max\left(0, \min\left(100, \frac{171 - 5.2 \ln(V) - 0.23 \cdot CCN - 16.2 \ln(LOC)}{171} \times 100\right)\right)$$
+* **Explainable Risk Breakdown:** Attributes total risk into four normalized percentage bars on the frontend: **Branching (CCN)**, **Nesting Depth**, **Static Hazards**, and **Code Volume**[cite: 1].
+
+### 3. Three-Layer Fault Tolerance
+CodeBeacon is designed so that diagnostics and refactoring never crash if an external API or model binary is unavailable:
+* **Layer 1 (ML Prediction Fallback):** If the `.joblib` model binary is missing or incompatible with the host Python runtime, `worker.py` automatically falls back to a calibrated deterministic AST risk scoring formula.
+* **Layer 2 (Diagnostic Review Fallback):** When `GROQ_API_KEY` is configured, `worker.py` queries `llama-3.3-70b-versatile` on Groq Cloud for a 3-point engineering code review. If offline or unconfigured, `synthesize_local_review()` generates a structured, line-referenced review directly from the AST metrics.
+* **Layer 3 (Automated Hazard Refactoring Fallback):** The `/refactor` endpoint uses Llama-3.3 to patch memory, overflow, and complexity hazards while preserving I/O behavior, falling back to `deterministic_local_refactor()` (automated regex AST patching for C++ fast I/O, `snprintf`/`fgets` bounds checking, 64-bit `long long` upgrades, and Python `sys.stdin` aliasing) when offline.
+
+### 4. Interactive Monaco IDE & Isolated Sandbox
+* **Inline Squiggly Diagnostics:** Synchronizes backend line diagnostics directly into Monaco Editor's `setModelMarkers` API with error, warning, and info severity levels[cite: 1].
+* **Interactive Hotspot Navigation:** Clicking any row in the Function-Level AST Hotspots table smoothly scrolls the editor to that function's definition and focuses the cursor[cite: 1].
+* **Local File Import & Drag-and-Drop:** Supports importing or dragging `.cpp`, `.py`, `.java`, `.js`, `.rs`, and `.rust` files directly into the workspace with automatic language detection[cite: 1].
+* **Resource-Capped Execution Sandbox:** Compiles and runs code against custom `stdin` in isolated temporary directories enforced by POSIX `RLIMIT_CPU` (3-second CPU cap) and `RLIMIT_AS` (256 MB virtual memory cap)[cite: 1].
+* **Persistent History & Shareable Reports:** Authenticated users (via Supabase GitHub OAuth) have their scans persisted to PostgreSQL via Drizzle ORM, with one-click JSON export and public read-only report links at `/scan/[id]`[cite: 1, 9].
+
+---
+
+## API Reference (FastAPI Backend — Port 8000)
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Returns service health status. |
+| `POST` | `/analyze` | Extracts AST forensics, runs local Random Forest bug prediction, and returns Groq/AST code review (cached in Redis for 1 hour). |
+| `POST` | `/execute` | Compiles and executes source code in a resource-limited sandbox against custom `stdin`, returning `stdout`, `stderr`, exit code, and execution time in ms[cite: 1]. |
+| `POST` | `/refactor` | Automatically patches static hazards and complexity bottlenecks using Groq Llama-3.3 or the deterministic local fixer. |
+| `POST` | `/analyze/async` | Enqueues a background analysis job via `arq` and Redis. |
+| `GET` | `/jobs/{job_id}` | Polls the status and result of an asynchronous `arq` analysis job. |
+
+---
+
+## Local Development Setup
 
 ### Prerequisites
-Ensure you have the following installed on your system:
-*   **Node.js** (v18+) & **pnpm** (Package Manager)
-*   **Python** (v3.10+) 
-*   **Docker & Docker Compose** (Required for PostgreSQL and Redis)
+* **Node.js** (v20+) and **pnpm** (v9+)
+* **Python** (v3.11+)
+* **Docker & Docker Compose** (for PostgreSQL and Redis)
+* System compilers for local sandbox execution: `g++`, `python3`, `nodejs`, `rustc`, `javac`
 
-### 1. Clone the Repository
+### 1. Clone & Install Dependencies
 ```bash
-git clone [https://github.com/yourusername/code-beacon.git](https://github.com/yourusername/code-beacon.git)
-cd code-beacon
-```
-
-### 2. Infrastructure Setup (Database & Queue)
-CodeBeacon relies on PostgreSQL for relational data and Redis for background job queuing. Start the local infrastructure using Docker:
-```bash
-cd docker
-docker-compose up -d
-cd ..
-```
-
-### 3. Frontend & Shared Packages Setup
-Install all JavaScript/TypeScript dependencies across the monorepo using pnpm:
-```bash
+git clone [https://github.com/abhicodesnow/codebeacon.git](https://github.com/abhicodesnow/codebeacon.git)
+cd codebeacon
 pnpm install
 ```
 
-### 4. Backend & Worker Setup (Python)
-Navigate to the API application and set up your isolated Python environment for FastAPI.
+### 2. Configure Environment Variables
+Create a `.env` file in the root directory (and `apps/web/.env.local` for Next.js public keys):
+```env
+# PostgreSQL (Drizzle ORM)
+DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/codebeacon"
+
+# Redis (Caching & ARQ Queue)
+REDIS_URL="redis://127.0.0.1:6379/0"
+
+# Supabase Auth (GitHub OAuth)
+NEXT_PUBLIC_SUPABASE_URL="[https://your-project.supabase.co](https://your-project.supabase.co)"
+NEXT_PUBLIC_SUPABASE_ANON_KEY="your-supabase-anon-key"
+
+# Groq Cloud API (Optional - enables Llama-3.3 70B reviews & refactoring)
+GROQ_API_KEY="gsk_your_groq_api_key_here"
+```
+
+### 3. Start Database & Cache Containers
+```bash
+docker compose up -d
+```
+
+### 4. Train/Verify ML Model & Start FastAPI Engine
 ```bash
 cd apps/api
-# Create and activate your virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install backend dependencies
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
+
+# Optional: Retrain the Random Forest model for your local Python version
+python3 ../../packages/ml/train_bug_probability.py
+
+# Start FastAPI on port 8000
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### 5. Environment Variables
-Create `.env` files in both `apps/web` and `apps/api` using the provided `.env.example` templates. Ensure you add your local PostgreSQL connection string, Redis URL, and JWT secrets.
-
-### 6. Run the Development Servers
-You will need multiple terminal windows (or a terminal multiplexer) to run the full stack locally.
-
-**Terminal 1 (Next.js Frontend):**
+### 5. Start the Next.js Web IDE
+In a new terminal window from the repository root:
 ```bash
-pnpm --filter web dev
+pnpm --filter web exec next dev --hostname localhost --port 3000
 ```
-
-**Terminal 2 (FastAPI Backend):**
-```bash
-cd apps/api
-source venv/bin/activate
-uvicorn main:app --reload
-```
-
-**Terminal 3 (Background Worker):**
-```bash
-cd services/worker
-source venv/bin/activate
-# Run your specific queue worker (e.g., Arq, Celery)
-```
+Open `http://localhost:3000` in your browser[cite: 1].
 
 ---
 
-##  Development Roadmap
+## Production Deployment
 
-*   **Phase 1:** Monorepo Setup, pnpm Workspaces, Drizzle ORM, PostgreSQL, Authentication, Landing Page.
-*   **Phase 2:** Repository Upload, GitHub OAuth, Dashboard, Queue System.
-*   **Phase 3:** Static Analysis, Feature Extraction, Database Storage.
-*   **Phase 4:** Train Initial ML Models, Prediction API, Dashboard Integration.
-*   **Phase 5:** Team Workspace, Billing, API Keys.
-*   **Phase 6:** Docker, AWS Deployment, CI/CD, Monitoring, Logging.
+1. **FastAPI Execution Sandbox (`apps/api/Dockerfile`):** Deploy `apps/api` as a Docker service on Render, Railway, or Fly.io using the included `apps/api/Dockerfile` (which pre-installs `g++`, `rustc`, `default-jdk-headless`, `nodejs`, and `python3`). Set `REDIS_URL` and `GROQ_API_KEY` in the container environment.
+2. **Next.js Frontend (`apps/web`):** Deploy to Vercel with root directory set to `apps/web`. Configure `DATABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `BACKEND_URL` (pointing to your deployed FastAPI service URL).
