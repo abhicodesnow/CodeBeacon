@@ -88,6 +88,7 @@ interface ForensicsMetrics {
   };
   warnings?: string[];
   ai_review?: string;
+  ai_review_engine?: string;
 }
 
 interface ExecutionResult {
@@ -101,6 +102,17 @@ interface ExecutionResult {
 // All API calls go through the web app's server-side proxy, which adds the
 // shared API key. There is deliberately no direct-to-127.0.0.1 fallback: in
 // production that would target the visitor's own machine.
+/** The API's `detail` message for a failed response (429 rate limit, 400, 503, ...). */
+async function backendError(response: Response, fallback: string): Promise<string> {
+  const body = await response.json().catch(() => null);
+  return typeof body?.detail === 'string' ? body.detail : `${fallback} (HTTP ${response.status})`;
+}
+
+const REVIEW_LABELS: Record<string, string> = {
+  'llama-3.3-70b': 'Llama 3.3 Diagnostic Review',
+  'local-ast': 'AST Diagnostic Review (offline)',
+};
+
 async function postBackend(endpoint: string, payload: unknown) {
   return fetch(`/api/backend${endpoint}`, {
     method: 'POST',
@@ -463,7 +475,10 @@ export default function CodeBeaconDebugger() {
         language,
         warnings: forensics?.warnings || [],
       });
-      if (!response.ok) throw new Error('Refactor request failed.');
+      if (!response.ok) {
+        setError(await backendError(response, 'Auto-fix failed'));
+        return;
+      }
       const data = await response.json();
       if (data.refactored_code) {
         setCode(data.refactored_code);
@@ -595,7 +610,10 @@ export default function CodeBeaconDebugger() {
 
     try {
       const response = await postBackend('/analyze', { code, language });
-      if (!response.ok) throw new Error('Failed to connect to the AI engine.');
+      if (!response.ok) {
+        setError(await backendError(response, 'Analysis failed'));
+        return;
+      }
 
       const responseData = await response.json();
       const metrics: ForensicsMetrics | undefined = responseData?.data;
@@ -1274,7 +1292,9 @@ export default function CodeBeaconDebugger() {
 
               {forensics?.ai_review && (
                 <div className="border-t border-gray-800/80 pt-4">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-purple-400 mb-2">Llama 3 Diagnostic Review</h4>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-purple-400 mb-2">
+                    {REVIEW_LABELS[forensics.ai_review_engine ?? ''] ?? 'Diagnostic Review'}
+                  </h4>
                   <div className="text-sm text-gray-300 bg-purple-950/15 border border-purple-800/40 rounded-xl p-4 whitespace-pre-wrap">
                     {forensics.ai_review}
                   </div>

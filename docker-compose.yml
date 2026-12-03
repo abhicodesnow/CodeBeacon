@@ -8,7 +8,8 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: codebeacon
     ports:
-      - "5432:5432"
+      # Local only: do not expose the dev database to the network.
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 
@@ -17,7 +18,7 @@ services:
     container_name: codebeacon-redis-1
     restart: always
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
 
 volumes:
   pgdata:

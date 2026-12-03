@@ -4,8 +4,10 @@ import hmac
 import json
 import time
 import asyncio
+import math
 import hashlib
 import dataclasses
+from collections import deque
 from pathlib import Path
 from typing import List, Literal, Optional
 
@@ -15,13 +17,14 @@ from arq import create_pool
 from arq.connections import ArqRedis
 from arq.jobs import Job, JobStatus
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 import sandbox
+from local_refactor import deterministic_local_refactor
 from worker import REDIS_URL, extract_code_forensics, fetch_llm_review, WorkerSettings
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -136,6 +139,82 @@ async def get_queue() -> ArqRedis:
         return _queue_pool
 
 
+# ---------------------------------------------------------------------------
+# Per-client rate limits (requests per minute; 0 disables a bucket). Groq calls
+# cost money and sandbox runs cost CPU, so anonymous traffic is capped.
+# ---------------------------------------------------------------------------
+def _limit(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+
+RATE_LIMITS = {
+    "execute": _limit("RATE_LIMIT_EXECUTE_PER_MIN", 20),
+    "generate": _limit("RATE_LIMIT_GENERATE_PER_MIN", 10),
+    "analyze": _limit("RATE_LIMIT_ANALYZE_PER_MIN", 30),
+    "refactor": _limit("RATE_LIMIT_REFACTOR_PER_MIN", 20),
+}
+
+
+class _SlidingWindowLimiter:
+    """In-memory sliding-window limiter (per API process)."""
+
+    def __init__(self, window_s: float = 60.0):
+        self.window_s = window_s
+        self._hits: dict[tuple[str, str], deque] = {}
+
+    def hit(self, bucket: str, client: str, limit: int) -> Optional[float]:
+        """Record a request; return seconds to wait if over the limit, else None."""
+        now = time.monotonic()
+        if len(self._hits) > 10_000:  # drop idle clients so memory stays bounded
+            self._hits = {k: q for k, q in self._hits.items() if q and now - q[-1] < self.window_s}
+        q = self._hits.setdefault((bucket, client), deque())
+        while q and now - q[0] >= self.window_s:
+            q.popleft()
+        if len(q) >= limit:
+            return self.window_s - (now - q[0])
+        q.append(now)
+        return None
+
+
+limiter = _SlidingWindowLimiter()
+
+
+def client_id(request: Request) -> str:
+    """The end user's address. The web proxy forwards it in X-CodeBeacon-Client-IP,
+    which is only trusted when the request carried the shared API key."""
+    if API_KEY:
+        forwarded = request.headers.get("x-codebeacon-client-ip", "").strip()
+        if forwarded:
+            return forwarded[:64]
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limited(bucket: str):
+    async def check(request: Request) -> None:
+        limit = RATE_LIMITS.get(bucket, 0)
+        if limit <= 0:
+            return
+        retry_after = limiter.hit(bucket, client_id(request), limit)
+        if retry_after is not None:
+            wait = max(1, math.ceil(retry_after))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many {bucket} requests. Try again in {wait}s.",
+                headers={"Retry-After": str(wait)},
+            )
+
+    return check
+
+
+def require_supported_language(language: str) -> None:
+    if language not in sandbox.LANGUAGES:
+        supported = ", ".join(sorted(sandbox.LANGUAGES))
+        raise HTTPException(status_code=400, detail=f"Unsupported language '{language}'. Use one of: {supported}.")
+
+
 MAX_CODE_CHARS = 200_000
 MAX_STDIN_CHARS = 1_000_000
 
@@ -165,83 +244,36 @@ class GenerateRequest(BaseModel):
     current_code: str = Field(default="", max_length=MAX_CODE_CHARS)
 
 
-def deterministic_local_refactor(code: str, language: str) -> tuple[str, str]:
-    fixed = code
-    notes = []
-
-    if language == "cpp":
-        if re.search(r'\bcin\s*>>', fixed) and not re.search(r'ios::sync_with_stdio', fixed):
-            fixed = re.sub(
-                r'(int\s+main\s*\([^)]*\)\s*\{)',
-                r'\1\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);',
-                fixed,
-                count=1,
-            )
-            notes.append("Injected fast I/O ('ios::sync_with_stdio(false); cin.tie(nullptr);').")
-
-        if re.search(r'<<\s*(?:std::)?endl\b', fixed):
-            fixed = re.sub(r'<<\s*(?:std::)?endl\b', r"<< '\\n'", fixed)
-            notes.append("Replaced buffer-flushing 'endl' with '\\n'.")
-
-        if re.search(r'\bstrcpy\s*\(\s*([a-zA-Z_]\w*)\s*,', fixed):
-            fixed = re.sub(
-                r'\bstrcpy\s*\(\s*([a-zA-Z_]\w*)\s*,\s*([^)]+)\)',
-                r'snprintf(\1, sizeof(\1), "%s", \2)',
-                fixed,
-            )
-            notes.append("Replaced unsafe 'strcpy' with bounds-checked 'snprintf'.")
-
-        if re.search(r'\bgets\s*\(\s*([a-zA-Z_]\w*)\s*\)', fixed):
-            fixed = re.sub(
-                r'\bgets\s*\(\s*([a-zA-Z_]\w*)\s*\)',
-                r'fgets(\1, sizeof(\1), stdin)',
-                fixed,
-            )
-            notes.append("Replaced unsafe 'gets' with bounds-checked 'fgets'.")
-
-        if re.search(r'\bint\b([^;]*?)(1e1[0-8]|10000000000)', fixed):
-            fixed = re.sub(r'\bint(\s+[a-zA-Z_]\w*\s*=\s*(?:1e1[0-8]|10000000000))', r'long long\1', fixed)
-            notes.append("Upgraded 32-bit 'int' to 64-bit 'long long' near large constants.")
-
-    elif language == "py":
-        if "input()" in fixed and "sys.stdin" not in fixed:
-            fixed = "import sys\ninput = lambda: sys.stdin.readline().rstrip('\\r\\n')\n" + fixed
-            notes.append("Aliased 'input()' to 'sys.stdin.readline' for fast competitive I/O.")
-
-    if not notes:
-        notes.append("Verified static safety guards (set GROQ_API_KEY in .env for full LLM code rewriting).")
-
-    return fixed, " • ".join(notes)
-
-
 @app.get("/health")
 async def health_check():
     return {"status": "ok", "service": "codebeacon-api", "sandbox": await sandbox.get_status()}
 
 
-@app.post("/analyze")
+@app.post("/analyze", dependencies=[Depends(rate_limited("analyze"))])
 async def analyze_code(payload: AnalyzeRequest):
     if not payload.code.strip():
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
+    require_supported_language(payload.language)
 
-    cache_key = f"codebeacon:analyze:v5:{payload.language}:{hashlib.sha256(payload.code.encode()).hexdigest()}"
+    cache_key = f"codebeacon:analyze:v6:{payload.language}:{hashlib.sha256(payload.code.encode()).hexdigest()}"
     cached = await cache.get(cache_key)
     if cached:
         return {"status": "success", "cached": True, "data": json.loads(cached)}
 
     # Lizard parsing is CPU-bound: keep it off the event loop.
     metrics = await run_in_threadpool(extract_code_forensics, payload.code, payload.language)
-    metrics["ai_review"] = await fetch_llm_review(payload.code, payload.language, metrics)
+    metrics["ai_review"], metrics["ai_review_engine"] = await fetch_llm_review(payload.code, payload.language, metrics)
 
     await cache.set(cache_key, json.dumps(metrics), 3600)
 
     return {"status": "success", "cached": False, "data": metrics}
 
 
-@app.post("/refactor")
+@app.post("/refactor", dependencies=[Depends(rate_limited("refactor"))])
 async def refactor_code(payload: RefactorRequest):
     if not payload.code.strip():
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
+    require_supported_language(payload.language)
 
     api_key = os.getenv("GROQ_API_KEY")
     if api_key:
@@ -292,10 +324,11 @@ def _strip_code_fences(code: str) -> str:
     return match.group(1) if match else code
 
 
-@app.post("/generate")
+@app.post("/generate", dependencies=[Depends(rate_limited("generate"))])
 async def generate_with_groq(payload: GenerateRequest):
     if not payload.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+    require_supported_language(payload.language)
 
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
@@ -358,11 +391,12 @@ async def generate_with_groq(payload: GenerateRequest):
         raise HTTPException(status_code=502, detail=f"Groq generation failed: {e}")
 
 
-@app.post("/analyze/async")
+@app.post("/analyze/async", dependencies=[Depends(rate_limited("analyze"))])
 async def analyze_code_async(payload: AnalyzeRequest):
     """Queue an analysis for the arq worker (run `arq worker.WorkerSettings` in apps/api)."""
     if not payload.code.strip():
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
+    require_supported_language(payload.language)
     queue = await get_queue()
     try:
         job = await queue.enqueue_job("run_forensics_job", payload.code, payload.language)
@@ -391,12 +425,11 @@ async def get_job_result(job_id: str):
     return {"status": "complete", "data": info.result if info is not None else None}
 
 
-@app.post("/execute")
+@app.post("/execute", dependencies=[Depends(rate_limited("execute"))])
 async def execute_code(payload: ExecuteRequest):
     if not payload.code.strip():
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
-    if payload.language not in sandbox.LANGUAGES:
-        raise HTTPException(status_code=400, detail=f"Unsupported language: {payload.language}")
+    require_supported_language(payload.language)
     try:
         return await sandbox.execute(payload.code, payload.language, payload.stdin, payload.cpp_std)
     except sandbox.SandboxUnavailable as e:

@@ -81,7 +81,8 @@ export default function UserWidget() {
   };
 
   const avatarUrl = user?.user_metadata?.avatar_url || user?.user_metadata?.picture;
-  const userName = user?.user_metadata?.full_name || user?.user_metadata?.user_name || 'Developer';
+  const userName =
+    user?.user_metadata?.display_name || user?.user_metadata?.full_name || user?.user_metadata?.user_name || 'Developer';
   const userEmail = user?.email;
 
   if (loading) return <div className="w-20 h-10 animate-pulse bg-gray-800 rounded-lg"></div>;

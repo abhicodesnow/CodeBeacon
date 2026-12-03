@@ -32,7 +32,9 @@ export default function ProfileSettingsModal({ isOpen, onClose, user, initialTab
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const initialName = metadataString(user, 'full_name') || metadataString(user, 'user_name');
+  // `display_name` is ours: GitHub/Google rewrite `full_name` on every sign-in.
+  const initialName =
+    metadataString(user, 'display_name') || metadataString(user, 'full_name') || metadataString(user, 'user_name');
   const [displayName, setDisplayName] = useState(initialName);
   const [codeforces, setCodeforces] = useState(metadataString(user, 'codeforces_handle'));
   const [leetcode, setLeetcode] = useState(metadataString(user, 'leetcode_handle'));
@@ -60,7 +62,7 @@ export default function ProfileSettingsModal({ isOpen, onClose, user, initialTab
         // Stored in the Supabase user's metadata; onAuthStateChange updates the header.
         const { error: updateError } = await createClient().auth.updateUser({
           data: {
-            full_name: displayName.trim().slice(0, 80),
+            display_name: displayName.trim().slice(0, 80),
             codeforces_handle: codeforces.trim(),
             leetcode_handle: leetcode.trim(),
           },

@@ -132,7 +132,7 @@ export default async function SharedScanPage({
         {scan.aiReview && (
           <div className="border border-purple-800/40 bg-purple-950/15 rounded-xl p-5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-purple-400 mb-2">
-              Llama 3 Diagnostic Review
+              Diagnostic Review
             </h3>
             <p className="text-sm text-gray-300 whitespace-pre-wrap">{scan.aiReview}</p>
           </div>

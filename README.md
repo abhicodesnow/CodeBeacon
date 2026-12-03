@@ -71,7 +71,7 @@ CodeBeacon is designed so that diagnostics and refactoring never crash if an ext
 
 ## API Reference (FastAPI Backend — Port 8000)
 
-When `CODEBEACON_API_KEY` is set, every endpoint except `/health` requires an `X-CodeBeacon-Key` header. The web app never calls the API from the browser: it goes through its server-side proxy at `/api/backend/*`, which adds the key.
+When `CODEBEACON_API_KEY` is set, every endpoint except `/health` requires an `X-CodeBeacon-Key` header. The web app never calls the API from the browser: it goes through its server-side proxy at `/api/backend/*`, which adds the key. `/execute`, `/generate`, `/analyze` and `/refactor` are rate-limited per visitor (`RATE_LIMIT_*_PER_MIN`, see `.env.example`); the proxy forwards the visitor's IP, which the API only trusts alongside a valid API key. Limits are kept in memory per API process.
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |

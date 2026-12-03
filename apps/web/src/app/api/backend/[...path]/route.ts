@@ -22,6 +22,11 @@ export const maxDuration = 60;
 async function forward(request: NextRequest, endpoint: string, method: 'GET' | 'POST') {
   const headers = new Headers({ 'content-type': 'application/json' });
   if (API_KEY) headers.set('x-codebeacon-key', API_KEY);
+  // The API rate-limits per end user; it trusts this header only alongside the API key.
+  // On Vercel (and most reverse proxies) the first X-Forwarded-For entry is the client.
+  const clientIp =
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || request.headers.get('x-real-ip')?.trim() || '';
+  if (clientIp) headers.set('x-codebeacon-client-ip', clientIp.slice(0, 64));
 
   let body: string | undefined;
   if (method === 'POST') {
@@ -39,10 +44,10 @@ async function forward(request: NextRequest, endpoint: string, method: 'GET' | '
       cache: 'no-store',
       signal: AbortSignal.timeout(55_000),
     });
-    return new Response(upstream.body, {
-      status: upstream.status,
-      headers: { 'content-type': upstream.headers.get('content-type') ?? 'application/json' },
-    });
+    const responseHeaders = new Headers({ 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
+    const retryAfter = upstream.headers.get('retry-after');
+    if (retryAfter) responseHeaders.set('retry-after', retryAfter);
+    return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch {
     return Response.json(
       { detail: `The CodeBeacon API is unreachable at ${BACKEND_URL}. Is it running?` },

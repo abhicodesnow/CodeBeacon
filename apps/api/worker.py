@@ -323,7 +323,12 @@ def extract_code_forensics(code: str, language: str) -> dict:
     }
 
 
-async def fetch_llm_review(code: str, language: str, metrics: Optional[dict] = None) -> str:
+REVIEW_ENGINE_LLM = "llama-3.3-70b"
+REVIEW_ENGINE_LOCAL = "local-ast"
+
+
+async def fetch_llm_review(code: str, language: str, metrics: Optional[dict] = None) -> tuple[str, str]:
+    """(review text, engine): Groq Llama 3.3 when configured, else the local AST review."""
     groq_key = os.getenv("GROQ_API_KEY")
     prompt = (
         f"You are a senior competitive programming and systems engineer. "
@@ -345,16 +350,18 @@ async def fetch_llm_review(code: str, language: str, metrics: Optional[dict] = N
                     },
                 )
                 if resp.status_code == 200:
-                    return resp.json()["choices"][0]["message"]["content"].strip()
+                    return resp.json()["choices"][0]["message"]["content"].strip(), REVIEW_ENGINE_LLM
+                print(f"[CodeBeacon Worker] Groq review returned HTTP {resp.status_code}; using local review.")
         except Exception as e:
             print(f"[CodeBeacon Worker] Groq LLM error: {e}")
 
-    return synthesize_local_review(metrics or extract_code_forensics(code, language), language)
+    review = synthesize_local_review(metrics or extract_code_forensics(code, language), language)
+    return review, REVIEW_ENGINE_LOCAL
 
 
 async def run_forensics_job(ctx, code: str, language: str) -> dict:
     metrics = extract_code_forensics(code, language)
-    metrics["ai_review"] = await fetch_llm_review(code, language, metrics)
+    metrics["ai_review"], metrics["ai_review_engine"] = await fetch_llm_review(code, language, metrics)
     return metrics
 
 
