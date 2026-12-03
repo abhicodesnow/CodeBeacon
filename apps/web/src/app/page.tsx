@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
 import UserWidget from '../../components/UserWidget';
-import { saveSnippetAnalysis, getSnippetHistory, deleteSnippet } from './actions';
+import { saveSnippetAnalysis, getSnippetHistory, deleteSnippet, setSnippetVisibility } from './actions';
 import { createClient } from '../../utils/supabase/client';
 
 const COMPILERS = {
@@ -106,6 +106,8 @@ export default function CodeBeaconDebugger() {
   const [refactoring, setRefactoring] = useState(false);
   const [refactorSummary, setRefactorSummary] = useState<string | null>(null);
   const [currentScanId, setCurrentScanId] = useState<string | null>(null);
+  const [currentScanPublic, setCurrentScanPublic] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   const [result, setResult] = useState<number | null>(null);
@@ -349,12 +351,50 @@ export default function CodeBeaconDebugger() {
     URL.revokeObjectURL(url);
   };
 
-  const handleCopyShareLink = () => {
+  const updateHistoryVisibility = (id: string, isPublic: boolean) =>
+    setHistory((prev) => prev.map((item) => (item.id === id ? { ...item, isPublic } : item)));
+
+  // Share links are opt-in: sharing makes the saved report public, then copies its URL.
+  const handleCopyShareLink = async () => {
     if (!currentScanId) return;
-    const url = `${window.location.origin}/scan/${currentScanId}`;
-    navigator.clipboard.writeText(url);
-    setCopiedShareLink(true);
-    setTimeout(() => setCopiedShareLink(false), 2500);
+    setSharing(true);
+    try {
+      if (!currentScanPublic) {
+        const res = await setSnippetVisibility(currentScanId, true);
+        if (!res?.ok) {
+          setError('Could not make this report public. Are you still signed in?');
+          return;
+        }
+        setCurrentScanPublic(true);
+        updateHistoryVisibility(currentScanId, true);
+      }
+      const url = `${window.location.origin}/scan/${currentScanId}`;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        window.prompt('Copy this public report link:', url);
+      }
+      setCopiedShareLink(true);
+      setTimeout(() => setCopiedShareLink(false), 2500);
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const handleMakePrivate = async () => {
+    if (!currentScanId) return;
+    setSharing(true);
+    try {
+      const res = await setSnippetVisibility(currentScanId, false);
+      if (!res?.ok) {
+        setError('Could not make this report private. Are you still signed in?');
+        return;
+      }
+      setCurrentScanPublic(false);
+      updateHistoryVisibility(currentScanId, false);
+    } finally {
+      setSharing(false);
+    }
   };
 
   const handleRefactorCode = async () => {
@@ -395,6 +435,7 @@ export default function CodeBeaconDebugger() {
     setForensics(null);
     setRefactorSummary(null);
     setCurrentScanId(item.id || null);
+    setCurrentScanPublic(Boolean(item.isPublic));
     setTitle(item.title || 'Untitled Scan');
     setCode(item.code || '');
     if (item.language in COMPILERS) {
@@ -421,11 +462,19 @@ export default function CodeBeaconDebugger() {
   const handleDeleteHistoryItem = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     try {
-      await deleteSnippet(id);
+      const res = await deleteSnippet(id);
+      if (!res?.ok) {
+        setError('Could not delete this scan. Are you still signed in?');
+        return;
+      }
       setHistory((prev) => prev.filter((item) => item.id !== id));
-      if (currentScanId === id) setCurrentScanId(null);
+      if (currentScanId === id) {
+        setCurrentScanId(null);
+        setCurrentScanPublic(false);
+      }
     } catch (err) {
       console.error('Failed to delete snippet:', err);
+      setError('Could not delete this scan.');
     }
   };
 
@@ -518,6 +567,7 @@ export default function CodeBeaconDebugger() {
 
         if (saved?.ok) {
           if (saved.id) setCurrentScanId(saved.id);
+          setCurrentScanPublic(false);
           const updatedHistory = await getSnippetHistory();
           if (Array.isArray(updatedHistory)) setHistory(updatedHistory);
         }
@@ -946,9 +996,22 @@ export default function CodeBeaconDebugger() {
                     <button
                       type="button"
                       onClick={handleCopyShareLink}
-                      className="text-xs font-semibold text-purple-300 hover:text-white bg-purple-950/40 hover:bg-purple-900/50 border border-purple-700/50 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer"
+                      disabled={sharing}
+                      title={currentScanPublic ? 'Copy the public link to this report' : 'Make this report public and copy its link'}
+                      className="text-xs font-semibold text-purple-300 hover:text-white bg-purple-950/40 hover:bg-purple-900/50 border border-purple-700/50 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      {copiedShareLink ? '✓ Link Copied!' : 'Share Report Link'}
+                      {copiedShareLink ? '✓ Public Link Copied!' : currentScanPublic ? 'Copy Public Link' : 'Share Report Link'}
+                    </button>
+                  )}
+                  {currentScanId && currentScanPublic && (
+                    <button
+                      type="button"
+                      onClick={handleMakePrivate}
+                      disabled={sharing}
+                      title="Turn off the public link"
+                      className="text-xs font-semibold text-gray-300 hover:text-white bg-gray-900/60 hover:bg-gray-800 border border-gray-700/60 px-3.5 py-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Make Private
                     </button>
                   )}
 

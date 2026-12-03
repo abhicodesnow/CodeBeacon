@@ -9,6 +9,7 @@ import {
 } from '@codeBeacon/database/schema';
 import { eq, desc, and } from 'drizzle-orm';
 import { createClient } from '../../utils/supabase/server';
+import { isUuid } from '../lib/snippets';
 
 export async function saveSnippetAnalysis(data: {
   title: string;
@@ -78,35 +79,41 @@ export async function getSnippetHistory() {
   }
 }
 
-export async function getSnippetById(snippetId: string) {
+/** Owner-only: make a saved scan's /scan/[id] link public or private again. */
+export async function setSnippetVisibility(snippetId: string, isPublic: boolean) {
   try {
-    const rows = await db
-      .select()
-      .from(snippets)
-      .where(eq(snippets.id, snippetId))
-      .limit(1);
-
-    return rows[0] ?? null;
-  } catch (err) {
-    console.error('[CodeBeacon DB] getSnippetById error:', err);
-    return null;
-  }
-}
-
-export async function deleteSnippet(snippetId: string) {
-  try {
+    if (!isUuid(snippetId)) return { ok: false };
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
 
     if (!user) return { ok: false };
 
-    await db.delete(snippets).where(
-      and(
-        eq(snippets.id, snippetId),
-        eq(snippets.userId, user.id)
-      )
-    );
-    return { ok: true };
+    const updated = await db
+      .update(snippets)
+      .set({ isPublic: Boolean(isPublic) })
+      .where(and(eq(snippets.id, snippetId), eq(snippets.userId, user.id)))
+      .returning({ id: snippets.id, isPublic: snippets.isPublic });
+
+    return updated.length ? { ok: true, isPublic: updated[0].isPublic } : { ok: false };
+  } catch (err) {
+    console.error('[CodeBeacon DB] setSnippetVisibility error:', err);
+    return { ok: false };
+  }
+}
+
+export async function deleteSnippet(snippetId: string) {
+  try {
+    if (!isUuid(snippetId)) return { ok: false };
+    const supabase = await createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+
+    if (!user) return { ok: false };
+
+    const deleted = await db
+      .delete(snippets)
+      .where(and(eq(snippets.id, snippetId), eq(snippets.userId, user.id)))
+      .returning({ id: snippets.id });
+    return { ok: deleted.length > 0 };
   } catch (err) {
     console.error('[CodeBeacon DB] deleteSnippet error:', err);
     return { ok: false };

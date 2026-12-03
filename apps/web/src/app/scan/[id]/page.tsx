@@ -1,6 +1,13 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { getSnippetById } from '../../actions';
+import { getViewableSnippet } from '../../../lib/snippets';
+
+export const metadata: Metadata = {
+  title: 'Shared scan report · CodeBeacon',
+  // Shared reports contain users' code: keep them out of search engines.
+  robots: { index: false, follow: false },
+};
 
 const LANGUAGE_LABELS: Record<string, string> = {
   cpp: 'C++',
@@ -16,17 +23,23 @@ export default async function SharedScanPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const scan = await getSnippetById(id);
+  const viewable = await getViewableSnippet(id);
 
-  if (!scan) {
+  if (!viewable) {
     notFound();
   }
+  const { scan, isOwner } = viewable;
 
   const risk = scan.bugProbability;
 
   return (
     <div className="min-h-screen bg-black text-gray-200 font-sans py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-5xl mx-auto space-y-6">
+        {isOwner && (
+          <div className="border border-yellow-800/50 bg-yellow-950/20 text-yellow-200 text-xs px-4 py-3 rounded-xl">
+            This report is private: only you can see it. Use &ldquo;Share Report Link&rdquo; in the editor to make it public.
+          </div>
+        )}
         <div className="flex items-center justify-between border-b border-gray-800 pb-5">
           <div>
             <span className="text-xs font-bold uppercase tracking-widest text-blue-400">

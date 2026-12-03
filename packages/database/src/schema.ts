@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, integer, real, jsonb, timestamp, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, integer, real, jsonb, timestamp, index, boolean } from "drizzle-orm/pg-core";
 
 export interface FunctionHotspotRow {
   name: string;
@@ -43,6 +43,8 @@ export const snippets = pgTable(
     diagnostics: jsonb("diagnostics").$type<DiagnosticRow[]>().default([]),
     riskBreakdown: jsonb("risk_breakdown").$type<RiskBreakdownRow>(),
     aiReview: text("ai_review"),
+    // Share links (/scan/[id]) only work for the owner until this is turned on.
+    isPublic: boolean("is_public").default(false).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => ({
