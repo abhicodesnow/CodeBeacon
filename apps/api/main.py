@@ -162,7 +162,7 @@ async def analyze_code(payload: AnalyzeRequest):
     if not payload.code.strip():
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
 
-    cache_key = f"codebeacon:analyze:v4:{payload.language}:{hashlib.sha256(payload.code.encode()).hexdigest()}"
+    cache_key = f"codebeacon:analyze:v5:{payload.language}:{hashlib.sha256(payload.code.encode()).hexdigest()}"
     if redis_client:
         try:
             cached = redis_client.get(cache_key)

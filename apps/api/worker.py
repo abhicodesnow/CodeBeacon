@@ -11,6 +11,8 @@ from typing import Optional
 from dotenv import load_dotenv
 from arq.connections import RedisSettings
 
+import code_scan
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -61,37 +63,36 @@ LIZARD_EXT_MAP = {
 }
 
 
-def estimate_complexity(code: str, max_loop_depth: int) -> tuple[str, str]:
-    has_sort = bool(re.search(r'\b(sort|stable_sort|sorted|Arrays\.sort)\b', code))
-    has_pq = bool(re.search(r'\b(priority_queue|heapq|TreeSet|TreeMap|set<|map<)\b', code))
+def estimate_complexity(stripped: str, max_loop_depth: int, recursion: Optional[str]) -> tuple[str, str]:
+    """Heuristic Big-O from loop nesting, sorting/heap usage and recursion.
 
-    is_recursive = False
-    func_names = re.findall(r'\b(?:void|int|long|bool|string|auto|def|fn)\s+([a-zA-Z_]\w*)\s*\(', code)
-    for fn in func_names:
-        if fn != "main" and len(re.findall(rf'\b{re.escape(fn)}\s*\(', code)) >= 2:
-            is_recursive = True
-            break
+    ``stripped`` is the source with comments and string contents removed;
+    ``recursion`` comes from ``code_scan.recursion_kind``.
+    """
+    has_sort = bool(re.search(r'\b(sort|stable_sort|sorted|Arrays\.sort|Collections\.sort|sort_by|sort_unstable)\b', stripped))
+    has_pq = bool(re.search(r'\b(priority_queue|heapq|PriorityQueue|BinaryHeap|TreeSet|TreeMap|BTreeMap|BTreeSet|set<|map<)', stripped))
 
-    if max_loop_depth >= 3:
+    if recursion == "branching":
+        time_comp = "O(2^N)"
+    elif max_loop_depth >= 3:
         time_comp = f"O(N^{max_loop_depth})"
     elif max_loop_depth == 2:
         time_comp = "O(N^2)"
     elif max_loop_depth == 1:
         time_comp = "O(N log N)" if (has_sort or has_pq) else "O(N)"
+    elif recursion in ("linear", "memoized"):
+        time_comp = "O(N)"
+    elif has_sort or has_pq:
+        time_comp = "O(N log N)"
     else:
-        if is_recursive:
-            time_comp = "O(2^N) / O(N)"
-        elif has_sort or has_pq:
-            time_comp = "O(N log N)"
-        else:
-            time_comp = "O(1)"
+        time_comp = "O(1)"
 
-    has_2d = bool(re.search(r'vector\s*<\s*vector|\[\s*\w+\s*\]\s*\[\s*\w+\s*\]', code))
-    has_1d = bool(re.search(r'\b(vector|unordered_map|unordered_set|map|set|dict|list|Vec::new|ArrayList|HashMap)\b', code))
+    has_2d = bool(re.search(r'vector\s*<\s*vector|\[\s*\w+\s*\]\s*\[\s*\w+\s*\]|Vec<\s*Vec', stripped))
+    has_1d = bool(re.search(r'\b(vector|unordered_map|unordered_set|map|set|dict|list|Vec::new|vec!|ArrayList|HashMap|HashSet|new Array)\b', stripped))
 
     if has_2d:
         space_comp = "O(N^2)"
-    elif has_1d or is_recursive:
+    elif has_1d or recursion:
         space_comp = "O(N)"
     else:
         space_comp = "O(1)"
@@ -107,7 +108,7 @@ def synthesize_local_review(metrics: dict, language: str) -> str:
     diags = metrics.get("diagnostics", [])
     funcs = metrics.get("functions", [])
 
-    if "N^3" in time_c or "N^2" in time_c:
+    if re.search(r"N\^\d", time_c):
         bullets.append(
             f"• Algorithmic Bottleneck ({time_c} Time, {space_c} Space): Nested loop depth of {depth} "
             f"will Time Limit Exceed (TLE) for N >= 10^4. Consider prefix sums, hashing, or two-pointer reductions."
@@ -175,8 +176,13 @@ def extract_code_forensics(code: str, language: str) -> dict:
             "end_line": getattr(fn, "end_line", loc),
         })
 
+    # Comments and string contents are blanked (line numbers preserved) so that
+    # keywords or hazards inside them are never counted.
+    stripped_code = code_scan.strip_comments_and_strings(code, language)
+    stripped_lines = stripped_code.split("\n")
+
     branch_pattern = r'\b(if|else\s+if|elif|for|while|case|catch|match)\b|(\?\s*.*?:)|(&&|\|\|)'
-    regex_ccn = 1 + len(re.findall(branch_pattern, code))
+    regex_ccn = 1 + len(re.findall(branch_pattern, stripped_code))
     cyclomatic_complexity = max(total_func_ccn, regex_ccn)
 
     max_depth = 0
@@ -189,23 +195,27 @@ def extract_code_forensics(code: str, language: str) -> dict:
                 max_depth = max(max_depth, depth)
                 max_loop_depth = max(max_loop_depth, loop_depth)
                 for child in ast.iter_child_nodes(node):
-                    is_branch = isinstance(child, (ast.If, ast.For, ast.While, ast.FunctionDef, ast.Try))
-                    is_loop = isinstance(child, (ast.For, ast.While))
+                    is_branch = isinstance(child, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.Try))
+                    is_loop = isinstance(child, (ast.For, ast.AsyncFor, ast.While))
                     walk_ast(child, depth + (1 if is_branch else 0), loop_depth + (1 if is_loop else 0))
             walk_ast(tree)
-        except SyntaxError:
+        except (SyntaxError, RecursionError):
             max_depth = max((len(line) - len(line.lstrip())) // 4 for line in non_empty_lines) if non_empty_lines else 0
-            max_loop_depth = min(max_depth, len(re.findall(r'\b(for|while)\b', code)))
+            max_loop_depth = min(max_depth, len(re.findall(r'\b(for|while)\b', stripped_code)))
     else:
         current_depth = 0
-        for char in code:
+        for char in stripped_code:
             if char == '{':
                 current_depth += 1
                 max_depth = max(max_depth, current_depth)
             elif char == '}':
                 current_depth = max(0, current_depth - 1)
-        loop_count = len(re.findall(r'\b(for|while)\s*\(', code))
-        max_loop_depth = min(max_depth, loop_count)
+        parsed_loop_depth = code_scan.max_loop_nesting(stripped_code, language)
+        if parsed_loop_depth is None:  # pathological nesting: old approximation
+            parsed_loop_depth = min(max_depth, len(re.findall(r'\b(for|while)\s*\(', stripped_code)))
+        max_loop_depth = parsed_loop_depth
+
+    recursion = code_scan.recursion_kind(stripped_code, functions_breakdown)
 
     diagnostics = []
     warnings = []
@@ -219,32 +229,37 @@ def extract_code_forensics(code: str, language: str) -> dict:
             "message": msg,
         })
 
-    has_smart_or_delete = bool(re.search(r'\b(delete|unique_ptr|shared_ptr)\b', code))
-    has_fast_io = bool(re.search(r'ios::sync_with_stdio|ios_base::sync_with_stdio', code))
+    has_smart_or_delete = bool(re.search(r'\b(delete|unique_ptr|shared_ptr)\b', stripped_code))
+    has_fast_io = bool(re.search(r'ios::sync_with_stdio|ios_base::sync_with_stdio', stripped_code))
+    # Competitive-programming idiom: `#define int long long` makes every int 64-bit.
+    int_is_64_bit = bool(re.search(r'#\s*define\s+int\s+(long\s+long|int64_t)\b', stripped_code))
 
-    for idx, line in enumerate(raw_lines, start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("//") or stripped.startswith("#"):
+    for idx, line in enumerate(stripped_lines, start=1):
+        text = line.strip()
+        if not text:
             continue
+        if language == "cpp" and text.startswith("#"):
+            continue  # preprocessor directive
 
         if language == "cpp":
             if re.search(r'\b(gets|strcpy|strcat|sprintf)\s*\(', line):
                 add_diag(idx, "error", "Unsafe C buffer function detected (buffer overflow risk).")
             if re.search(r'\bnew\b', line) and not has_smart_or_delete:
                 add_diag(idx, "warning", "Raw heap allocation ('new') without matching 'delete' or smart pointer.")
-            if re.search(r'\bint\b', line) and re.search(r'1e1[0-8]|LLONG_MAX|10000000000', line):
-                add_diag(idx, "error", "Potential 32-bit signed integer overflow near 64-bit constant (use 'long long').")
+            if not int_is_64_bit and code_scan.int_overflow_constant(line):
+                add_diag(idx, "error", "32-bit 'int' initialised with a value above INT_MAX (use 'long long').")
             if re.search(r'\bcin\s*>>', line) and not has_fast_io:
                 add_diag(idx, "info", "Unbuffered 'cin' without 'ios::sync_with_stdio(false)' may cause TLE on large inputs.")
                 has_fast_io = True
             if re.search(r'\bendl\b', line):
                 add_diag(idx, "info", "Using 'endl' forces buffer flush on every line; use '\\n' for faster I/O.")
         elif language == "py":
-            if re.search(r'\b(eval|exec)\s*\(', line):
+            if re.search(r'(?<![\w.])(eval|exec)\s*\(', line):
                 add_diag(idx, "error", "Unsafe dynamic execution ('eval'/'exec') detected.")
 
-        if re.search(r'/\s*0\b', line):
-            add_diag(idx, "error", "Explicit division by zero detected.")
+        zero_op = code_scan.divides_by_literal_zero(line)
+        if zero_op:
+            add_diag(idx, "error", f"Explicit {zero_op} by zero detected.")
 
     for fn in functions_breakdown:
         if fn["cyclomatic_complexity"] > 10:
@@ -287,7 +302,7 @@ def extract_code_forensics(code: str, language: str) -> dict:
         "code_volume": max(0, 100 - round((ccn_weight / total_w) * 100) - round((depth_weight / total_w) * 100) - round((hazard_weight / total_w) * 100)),
     }
 
-    time_complexity, space_complexity = estimate_complexity(code, max_loop_depth)
+    time_complexity, space_complexity = estimate_complexity(stripped_code, max_loop_depth, recursion)
 
     if not warnings:
         warnings.append("Control flow and AST structures look clean. No static hazards detected.")
