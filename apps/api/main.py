@@ -1,12 +1,7 @@
 import os
 import re
 import json
-import time
-import shutil
 import hashlib
-import tempfile
-import resource
-import subprocess
 from pathlib import Path
 from typing import List, Optional
 
@@ -17,8 +12,10 @@ from arq.jobs import Job
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
+import sandbox
 from worker import extract_code_forensics, fetch_llm_review, WorkerSettings
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -45,36 +42,31 @@ except Exception as e:
     print(f"[CodeBeacon API] Redis cache unavailable: {e}")
 
 
+MAX_CODE_CHARS = 200_000
+MAX_STDIN_CHARS = 1_000_000
+
+
 class AnalyzeRequest(BaseModel):
-    code: str
+    code: str = Field(max_length=MAX_CODE_CHARS)
     language: str = "cpp"
 
 
 class ExecuteRequest(BaseModel):
-    code: str
+    code: str = Field(max_length=MAX_CODE_CHARS)
     language: str = "cpp"
-    stdin: str = ""
+    stdin: str = Field(default="", max_length=MAX_STDIN_CHARS)
 
 
 class RefactorRequest(BaseModel):
-    code: str
+    code: str = Field(max_length=MAX_CODE_CHARS)
     language: str = "cpp"
     warnings: Optional[List[str]] = None
 
 
 class GenerateRequest(BaseModel):
-    prompt: str
+    prompt: str = Field(max_length=4_000)
     language: str = "cpp"
-    current_code: str = ""
-
-
-def limit_sandbox_resources():
-    try:
-        resource.setrlimit(resource.RLIMIT_CPU, (3, 3))
-        mem_bytes = 256 * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
-    except Exception:
-        pass
+    current_code: str = Field(default="", max_length=MAX_CODE_CHARS)
 
 
 def deterministic_local_refactor(code: str, language: str) -> tuple[str, str]:
@@ -128,7 +120,7 @@ def deterministic_local_refactor(code: str, language: str) -> tuple[str, str]:
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok", "service": "codebeacon-api"}
+    return {"status": "ok", "service": "codebeacon-api", "sandbox": await sandbox.get_status()}
 
 
 @app.post("/analyze")
@@ -145,7 +137,8 @@ async def analyze_code(payload: AnalyzeRequest):
         except Exception:
             pass
 
-    metrics = extract_code_forensics(payload.code, payload.language)
+    # Lizard parsing is CPU-bound: keep it off the event loop.
+    metrics = await run_in_threadpool(extract_code_forensics, payload.code, payload.language)
     metrics["ai_review"] = await fetch_llm_review(payload.code, payload.language, metrics)
 
     if redis_client:
@@ -288,97 +281,11 @@ async def get_job_result(job_id: str):
 async def execute_code(payload: ExecuteRequest):
     if not payload.code.strip():
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
-
-    tmpdir = tempfile.mkdtemp(prefix="cb_sandbox_")
+    if payload.language not in sandbox.LANGUAGES:
+        raise HTTPException(status_code=400, detail=f"Unsupported language: {payload.language}")
     try:
-        lang = payload.language
-        compile_cmd = None
-        run_cmd = None
-
-        if lang == "cpp":
-            src = os.path.join(tmpdir, "main.cpp")
-            bin_path = os.path.join(tmpdir, "main.out")
-            with open(src, "w") as f:
-                f.write(payload.code)
-            compile_cmd = ["g++", "-O2", "-std=c++20", src, "-o", bin_path]
-            run_cmd = [bin_path]
-        elif lang == "py":
-            src = os.path.join(tmpdir, "main.py")
-            with open(src, "w") as f:
-                f.write(payload.code)
-            run_cmd = ["python3", "-I", src]
-        elif lang == "js":
-            src = os.path.join(tmpdir, "main.js")
-            with open(src, "w") as f:
-                f.write(payload.code)
-            run_cmd = ["node", src]
-        elif lang == "rs":
-            src = os.path.join(tmpdir, "main.rs")
-            bin_path = os.path.join(tmpdir, "main.out")
-            with open(src, "w") as f:
-                f.write(payload.code)
-            compile_cmd = ["rustc", "-O", src, "-o", bin_path]
-            run_cmd = [bin_path]
-        elif lang == "java":
-            src = os.path.join(tmpdir, "Main.java")
-            with open(src, "w") as f:
-                f.write(payload.code)
-            compile_cmd = ["javac", src]
-            run_cmd = ["java", "-cp", tmpdir, "Main"]
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported language: {lang}")
-
-        if compile_cmd:
-            comp_proc = subprocess.run(
-                compile_cmd,
-                capture_output=True,
-                text=True,
-                timeout=8.0,
-                cwd=tmpdir,
-            )
-            if comp_proc.returncode != 0:
-                return {
-                    "status": "compile_error",
-                    "stdout": comp_proc.stdout,
-                    "stderr": comp_proc.stderr,
-                    "exit_code": comp_proc.returncode,
-                    "exec_time_ms": 0.0,
-                }
-
-        start_t = time.perf_counter()
-        try:
-            exec_proc = subprocess.run(
-                run_cmd,
-                input=payload.stdin,
-                capture_output=True,
-                text=True,
-                timeout=3.0,
-                cwd=tmpdir,
-                preexec_fn=limit_sandbox_resources if os.name == "posix" else None,
-            )
-            elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
-            return {
-                "status": "success" if exec_proc.returncode == 0 else "runtime_error",
-                "stdout": exec_proc.stdout[:10000],
-                "stderr": exec_proc.stderr[:10000],
-                "exit_code": exec_proc.returncode,
-                "exec_time_ms": elapsed_ms,
-            }
-        except subprocess.TimeoutExpired:
-            return {
-                "status": "tle",
-                "stdout": "",
-                "stderr": "Time Limit Exceeded (Execution exceeded 3.0 seconds).",
-                "exit_code": 124,
-                "exec_time_ms": 3000.0,
-            }
-    except FileNotFoundError as e:
-        return {
-            "status": "system_error",
-            "stdout": "",
-            "stderr": f"Compiler/runtime not installed on host: {e}",
-            "exit_code": 127,
-            "exec_time_ms": 0.0,
-        }
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        return await sandbox.execute(payload.code, payload.language, payload.stdin)
+    except sandbox.SandboxUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except sandbox.SandboxBusy as e:
+        raise HTTPException(status_code=429, detail=str(e))

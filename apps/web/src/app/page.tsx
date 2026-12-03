@@ -77,7 +77,7 @@ interface ForensicsMetrics {
 }
 
 interface ExecutionResult {
-  status: 'success' | 'compile_error' | 'runtime_error' | 'tle' | 'system_error';
+  status: 'success' | 'compile_error' | 'runtime_error' | 'tle' | 'ole' | 'system_error';
   stdout: string;
   stderr: string;
   exit_code: number;
@@ -448,7 +448,18 @@ export default function CodeBeaconDebugger() {
 
     try {
       const response = await postBackend('/execute', { code, language, stdin });
-      if (!response.ok) throw new Error('Sandbox execution failed.');
+      if (!response.ok) {
+        // 503 = sandbox isolation unavailable, 429 = all slots busy, 401 = bad API key.
+        const body = await response.json().catch(() => null);
+        setExecResult({
+          status: 'system_error',
+          stdout: '',
+          stderr: typeof body?.detail === 'string' ? body.detail : `Sandbox request failed (HTTP ${response.status}).`,
+          exit_code: response.status,
+          exec_time_ms: 0,
+        });
+        return;
+      }
       const data: ExecutionResult = await response.json();
       setExecResult(data);
     } catch {

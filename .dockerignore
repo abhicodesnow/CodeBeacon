@@ -1,0 +1,9 @@
+# Keep secrets, local environments and unrelated sources out of image builds.
+**/.env
+**/.env.*
+**/venv
+**/.venv
+**/__pycache__
+**/node_modules
+.git
+apps/web

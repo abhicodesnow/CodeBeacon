@@ -1,3 +1,10 @@
+# Build from the repository root:  docker build -f apps/api/Dockerfile .
+#
+# The /execute sandbox uses bubblewrap, which needs user namespaces. Docker's
+# default seccomp/AppArmor profiles block those, so run the container with:
+#   docker run --security-opt seccomp=unconfined --security-opt apparmor=unconfined ...
+# or deploy on a VM-based host (e.g. Fly.io machines). Without namespaces the
+# API still starts, but /execute returns 503 instead of running code unsafely.
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -5,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rustc \
     default-jdk-headless \
     nodejs \
+    bubblewrap \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace/apps/api
