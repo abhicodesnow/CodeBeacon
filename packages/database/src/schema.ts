@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, integer, real, jsonb, timestamp } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, integer, real, jsonb, timestamp, index } from "drizzle-orm/pg-core";
 
 export interface FunctionHotspotRow {
   name: string;
@@ -23,21 +23,29 @@ export interface RiskBreakdownRow {
   code_volume: number;
 }
 
-export const snippets = pgTable("snippets", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  userId: text("user_id").notNull(),
-  title: text("title").notNull(),
-  code: text("code").notNull(),
-  language: text("language").notNull(),
-  bugProbability: integer("bug_probability").notNull(),
-  maintainabilityIndex: real("maintainability_index"),
-  cyclomaticComplexity: integer("cyclomatic_complexity"),
-  timeComplexity: text("time_complexity"),
-  spaceComplexity: text("space_complexity"),
-  warnings: jsonb("warnings").$type<string[]>(),
-  functions: jsonb("functions").$type<FunctionHotspotRow[]>(),
-  diagnostics: jsonb("diagnostics").$type<DiagnosticRow[]>(),
-  riskBreakdown: jsonb("risk_breakdown").$type<RiskBreakdownRow>(),
-  aiReview: text("ai_review"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+export const snippets = pgTable(
+  "snippets",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    // Supabase auth user id (auth.users.id is a uuid).
+    userId: uuid("user_id").notNull(),
+    title: text("title").notNull(),
+    code: text("code").notNull(),
+    language: text("language").notNull(),
+    // 0-100 with one decimal place, as returned by the API.
+    bugProbability: real("bug_probability").notNull(),
+    maintainabilityIndex: real("maintainability_index"),
+    cyclomaticComplexity: integer("cyclomatic_complexity"),
+    timeComplexity: text("time_complexity"),
+    spaceComplexity: text("space_complexity"),
+    warnings: jsonb("warnings").$type<string[]>().default([]),
+    functions: jsonb("functions").$type<FunctionHotspotRow[]>().default([]),
+    diagnostics: jsonb("diagnostics").$type<DiagnosticRow[]>().default([]),
+    riskBreakdown: jsonb("risk_breakdown").$type<RiskBreakdownRow>(),
+    aiReview: text("ai_review"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => ({
+    userHistoryIdx: index("snippets_user_id_created_at_idx").on(table.userId, table.createdAt),
+  }),
+);

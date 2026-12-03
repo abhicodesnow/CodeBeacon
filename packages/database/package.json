@@ -10,6 +10,7 @@
   },
   "scripts": {
     "db:generate": "drizzle-kit generate:pg",
+    "db:migrate": "node migrate.mjs",
     "db:push": "drizzle-kit push:pg",
     "db:studio": "drizzle-kit studio"
   },
@@ -17,7 +18,6 @@
     "drizzle-orm": "^0.30.0",
     "postgres": "^3.4.4"
   },
-
   "devDependencies": {
     "@codeBeacon/tsconfig": "workspace:*",
     "drizzle-kit": "^0.20.14",

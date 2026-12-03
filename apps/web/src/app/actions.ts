@@ -7,31 +7,8 @@ import {
   type DiagnosticRow,
   type RiskBreakdownRow,
 } from '@codeBeacon/database/schema';
-import { eq, desc, and, sql } from 'drizzle-orm';
+import { eq, desc, and } from 'drizzle-orm';
 import { createClient } from '../../utils/supabase/server';
-
-let schemaSynced = false;
-
-async function ensureForensicsColumns() {
-  if (schemaSynced) return;
-  try {
-    await db.execute(sql`
-      ALTER TABLE snippets
-      ADD COLUMN IF NOT EXISTS maintainability_index real,
-      ADD COLUMN IF NOT EXISTS cyclomatic_complexity integer,
-      ADD COLUMN IF NOT EXISTS time_complexity text,
-      ADD COLUMN IF NOT EXISTS space_complexity text,
-      ADD COLUMN IF NOT EXISTS warnings jsonb DEFAULT '[]'::jsonb,
-      ADD COLUMN IF NOT EXISTS functions jsonb DEFAULT '[]'::jsonb,
-      ADD COLUMN IF NOT EXISTS diagnostics jsonb DEFAULT '[]'::jsonb,
-      ADD COLUMN IF NOT EXISTS risk_breakdown jsonb,
-      ADD COLUMN IF NOT EXISTS ai_review text;
-    `);
-    schemaSynced = true;
-  } catch (err) {
-    console.warn('[CodeBeacon DB] Auto-migration warning:', err);
-  }
-}
 
 export async function saveSnippetAnalysis(data: {
   title: string;
@@ -49,7 +26,6 @@ export async function saveSnippetAnalysis(data: {
   aiReview?: string;
 }) {
   try {
-    await ensureForensicsColumns();
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
 
@@ -62,7 +38,7 @@ export async function saveSnippetAnalysis(data: {
         title: data.title,
         code: data.code,
         language: data.language,
-        bugProbability: Math.round(Number(data.bugProbability) || 0),
+        bugProbability: Number(data.bugProbability) || 0,
         maintainabilityIndex: data.maintainabilityIndex ?? null,
         cyclomaticComplexity: data.cyclomaticComplexity ?? null,
         timeComplexity: data.timeComplexity ?? null,
@@ -84,7 +60,6 @@ export async function saveSnippetAnalysis(data: {
 
 export async function getSnippetHistory() {
   try {
-    await ensureForensicsColumns();
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
 
@@ -105,7 +80,6 @@ export async function getSnippetHistory() {
 
 export async function getSnippetById(snippetId: string) {
   try {
-    await ensureForensicsColumns();
     const rows = await db
       .select()
       .from(snippets)

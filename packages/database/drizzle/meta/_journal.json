@@ -15,6 +15,13 @@
       "when": 1789237146453,
       "tag": "0001_bizarre_avengers",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796319113959,
+      "tag": "0002_silky_proemial_gods",
+      "breakpoints": true
     }
   ]
 }
