@@ -255,7 +255,7 @@ async def analyze_code(payload: AnalyzeRequest):
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
     require_supported_language(payload.language)
 
-    cache_key = f"codebeacon:analyze:v7:{payload.language}:{hashlib.sha256(payload.code.encode()).hexdigest()}"
+    cache_key = f"codebeacon:analyze:v8:{payload.language}:{hashlib.sha256(payload.code.encode()).hexdigest()}"
     cached = await cache.get(cache_key)
     if cached:
         return {"status": "success", "cached": True, "data": json.loads(cached)}

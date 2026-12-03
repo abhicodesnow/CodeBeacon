@@ -104,13 +104,13 @@ def synthesize_local_review(metrics: dict, language: str) -> str:
     bullets = []
     time_c = metrics.get("time_complexity", "O(N)")
     space_c = metrics.get("space_complexity", "O(1)")
-    depth = metrics.get("max_nesting_depth", 1)
+    loops = metrics.get("max_loop_depth", metrics.get("max_nesting_depth", 1))
     diags = metrics.get("diagnostics", [])
     funcs = metrics.get("functions", [])
 
     if re.search(r"N\^\d", time_c):
         bullets.append(
-            f"• Algorithmic Bottleneck ({time_c} Time, {space_c} Space): Nested loop depth of {depth} "
+            f"• Algorithmic Bottleneck ({time_c} Time, {space_c} Space): {loops} nested loops "
             f"will Time Limit Exceed (TLE) for N >= 10^4. Consider prefix sums, hashing, or two-pointer reductions."
         )
     elif "2^N" in time_c:
@@ -315,6 +315,7 @@ def extract_code_forensics(code: str, language: str) -> dict:
         "maintainability_index": maintainability_index,
         "cyclomatic_complexity": cyclomatic_complexity,
         "max_nesting_depth": max_depth,
+        "max_loop_depth": max_loop_depth,
         "loc": loc,
         "token_count": token_count,
         "time_complexity": time_complexity,

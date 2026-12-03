@@ -118,3 +118,10 @@ def test_nesting_depth_counts_braceless_bodies_like_braced_ones():
 def test_else_if_chains_do_not_inflate_nesting():
     chain = "int g(int x){ if(x==1) return 1; else if(x==2) return 2; else if(x==3) return 3; else if(x==4) return 4; else return 5; }"
     assert analyze(chain)["max_nesting_depth"] == 2
+
+
+def test_review_reports_loop_depth_not_block_depth():
+    code = "int f(int n){ int s=0;\n for(int i=0;i<n;i++)\n  for(int j=0;j<n;j++)\n   s+=i;\n return s; }"
+    result = analyze(code)
+    assert result["max_loop_depth"] == 2 and result["max_nesting_depth"] == 3
+    assert "2 nested loops" in worker.synthesize_local_review(result, "cpp")
