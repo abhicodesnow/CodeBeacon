@@ -14,20 +14,43 @@ from arq.connections import RedisSettings
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-MODEL_PATHS = [
-    BASE_DIR / "packages" / "ml" / "models" / "bug_probability_rf.joblib",
-    BASE_DIR / "bug_probability_rf.joblib",
-]
+MODEL_PATH = BASE_DIR / "packages" / "ml" / "models" / "bug_probability_rf.joblib"
+# Feature order used by packages/ml/train_bug_probability.py.
+MODEL_FEATURES = ["loc", "cyclomatic_complexity", "token_count", "max_params", "max_depth", "warning_count"]
 
-rf_model = None
-for path in MODEL_PATHS:
-    if path.exists() and path.stat().st_size > 0:
-        try:
-            rf_model = joblib.load(path)
-            print(f"[CodeBeacon Worker] Loaded RF model from {path}")
-            break
-        except Exception as e:
-            print(f"[CodeBeacon Worker] Warning loading model at {path}: {e}")
+
+def _load_model():
+    """Load the bug-probability classifier, or return None to use the AST formula.
+
+    The model is only used when it is exactly what the feature extraction
+    below produces: a classifier over the six MODEL_FEATURES with a
+    positive class of 1. Anything else (missing file, version mismatch, a
+    regressor or a different feature count) falls back loudly instead of
+    silently padding or truncating features.
+    """
+    if not MODEL_PATH.exists() or MODEL_PATH.stat().st_size == 0:
+        print(f"[CodeBeacon Worker] No model at {MODEL_PATH}; using the deterministic AST risk formula.")
+        return None
+    try:
+        model = joblib.load(MODEL_PATH)
+    except Exception as e:
+        print(f"[CodeBeacon Worker] Could not load model ({e}); retrain with packages/ml/train_bug_probability.py.")
+        return None
+    n_features = getattr(model, "n_features_in_", None)
+    classes = list(getattr(model, "classes_", []))
+    if not hasattr(model, "predict_proba") or n_features != len(MODEL_FEATURES) or 1 not in classes:
+        print(
+            f"[CodeBeacon Worker] Ignoring incompatible model {type(model).__name__} "
+            f"(features={n_features}, classes={classes}); expected a classifier over "
+            f"{len(MODEL_FEATURES)} features. Retrain with packages/ml/train_bug_probability.py."
+        )
+        return None
+    print(f"[CodeBeacon Worker] Loaded {type(model).__name__} from {MODEL_PATH}")
+    return model
+
+
+rf_model = _load_model()
+RF_POSITIVE_INDEX = list(rf_model.classes_).index(1) if rf_model is not None else None
 
 LIZARD_EXT_MAP = {
     "cpp": "snippet.cpp",
@@ -241,16 +264,8 @@ def extract_code_forensics(code: str, language: str) -> dict:
     bug_prob = None
     if rf_model is not None:
         try:
-            n_features = getattr(rf_model, "n_features_in_", 6)
-            candidate_features = [loc, cyclomatic_complexity, token_count, max_params, max_depth, len(diagnostics)]
-            feature_vec = (candidate_features + [0] * n_features)[:n_features]
-            X = np.array([feature_vec])
-            if hasattr(rf_model, "predict_proba"):
-                prob = float(rf_model.predict_proba(X)[0][-1]) * 100.0
-            else:
-                prob = float(rf_model.predict(X)[0])
-                if prob <= 1.0:
-                    prob *= 100.0
+            features = [loc, cyclomatic_complexity, token_count, max_params, max_depth, len(diagnostics)]
+            prob = float(rf_model.predict_proba(np.array([features], dtype=float))[0][RF_POSITIVE_INDEX]) * 100.0
             bug_prob = round(min(99.0, max(1.0, prob)), 1)
         except Exception as e:
             print(f"[CodeBeacon Worker] RF fallback triggered: {e}")

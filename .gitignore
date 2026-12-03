@@ -5,6 +5,8 @@ venv/
 docker-volumes/
 *.csv
 *.joblib
+# ...except the one trained model the API ships with
+!packages/ml/models/bug_probability_rf.joblib
 .env
 __pycache__/
 *.pyc

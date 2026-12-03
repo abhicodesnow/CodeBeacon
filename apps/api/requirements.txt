@@ -1,15 +1,13 @@
 arq
 fastapi
 httpx
+# Keep in step with the version used to train packages/ml/models/*.joblib
+# (pickled scikit-learn models are only guaranteed to load on that version).
 joblib
 lizard
-numpy
-pandas
-psycopg2-binary
+numpy>=2,<3
 pydantic
 python-dotenv
-PyYAML
 redis
-scikit-learn
-SQLAlchemy
+scikit-learn==1.9.1
 uvicorn[standard]

@@ -21,7 +21,6 @@ COPY apps/api/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY packages/ml/models/ /workspace/packages/ml/models/
-COPY bug_probability_rf.joblib /workspace/bug_probability_rf.joblib
 COPY apps/api/ .
 
 EXPOSE 8000

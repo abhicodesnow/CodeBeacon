@@ -5,7 +5,17 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score
 
+FEATURES = ["loc", "cyclomatic_complexity", "token_count", "max_params", "max_depth", "warning_count"]
+
+
 def train_calibrated_model():
+    """Train the 6-feature bug-probability classifier on synthetic data.
+
+    The labels come from a hand-written risk formula, not from real bug
+    history, so the model approximates that heuristic rather than learning
+    from real-world defects. The feature order must match
+    ``extract_code_forensics`` in apps/api/worker.py.
+    """
     rng = np.random.default_rng(42)
     n_samples = 4000
 
@@ -18,6 +28,7 @@ def train_calibrated_model():
     warnings = rng.choice([0, 0, 1, 2, 3, 4], size=n_samples)
 
     X = np.column_stack([loc, ccn, tokens, params, depth, warnings])
+    assert X.shape[1] == len(FEATURES)
 
     # Calibrated ground-truth risk logit
     logit = (
@@ -45,15 +56,11 @@ def train_calibrated_model():
     acc = accuracy_score(y_test, clf.predict(X_test))
     print(f"[CodeBeacon ML] Trained 6-feature Random Forest (Validation Accuracy: {acc * 100:.2f}%)")
 
-    root_dir = Path(__file__).resolve().parent.parent.parent
-    out_paths = [
-        Path(__file__).resolve().parent / "models" / "bug_probability_rf.joblib",
-        root_dir / "bug_probability_rf.joblib",
-    ]
-    for path in out_paths:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(clf, path)
-        print(f"[CodeBeacon ML] Saved model -> {path}")
+    # Single canonical location, loaded by apps/api/worker.py.
+    out_path = Path(__file__).resolve().parent / "models" / "bug_probability_rf.joblib"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(clf, out_path)
+    print(f"[CodeBeacon ML] Saved model -> {out_path}")
 
 if __name__ == "__main__":
     train_calibrated_model()
