@@ -115,7 +115,7 @@ Set the same random `CODEBEACON_API_KEY` in both (for example from `openssl rand
 ### 3. Start Database & Cache Containers and Apply Migrations
 ```bash
 docker compose up -d
-pnpm --filter @codeBeacon/database db:migrate
+pnpm db:migrate
 ```
 
 ### 4. Start the FastAPI Engine
@@ -141,8 +141,9 @@ Check `http://127.0.0.1:8000/health`: `sandbox.isolated` should be `true`. On a 
 ### 5. Start the Next.js Web IDE
 In a new terminal window from the repository root:
 ```bash
-pnpm --filter @codeBeacon/web dev --hostname localhost --port 3000
+pnpm dev
 ```
+Root scripts: `pnpm dev`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm db:migrate`, `pnpm test:api`.
 Open `http://localhost:3000` in your browser.
 
 ---
@@ -151,4 +152,4 @@ Open `http://localhost:3000` in your browser.
 
 1. **FastAPI Execution Sandbox (`apps/api/Dockerfile`):** Build from the repository root (`docker build -f apps/api/Dockerfile .`). The image pre-installs `g++`, `rustc`, `default-jdk-headless`, `nodejs`, `python3` and `bubblewrap`. The sandbox needs user namespaces, which Docker's default seccomp/AppArmor profiles block. Run the container with `--security-opt seccomp=unconfined --security-opt apparmor=unconfined`, or use a VM-based host such as Fly.io machines. Otherwise `/health` reports `"isolated": false` and `/execute` returns `503`. Set `CODEBEACON_API_KEY`, `REDIS_URL`, `GROQ_API_KEY` and `ALLOWED_ORIGINS` in the container environment.
 2. **Next.js Frontend (`apps/web`):** Deploy to Vercel with root directory set to `apps/web`. Configure `DATABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `BACKEND_URL` (your deployed FastAPI URL) and the same `CODEBEACON_API_KEY` as the API.
-3. **Database:** Run `pnpm --filter @codeBeacon/database db:migrate` with the production `DATABASE_URL` before deploying a new version.
+3. **Database:** Run `pnpm db:migrate` with the production `DATABASE_URL` before deploying a new version.
