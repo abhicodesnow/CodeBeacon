@@ -11,7 +11,8 @@
     "lint": "pnpm --filter @codeBeacon/web lint",
     "typecheck": "pnpm --filter @codeBeacon/web exec tsc --noEmit",
     "db:migrate": "pnpm --filter @codeBeacon/database db:migrate",
-    "test:api": "cd apps/api && python3 -m pytest tests"
+    "test:api": "cd apps/api && python3 -m pytest tests",
+    "test:e2e": "pnpm --filter @codeBeacon/web test:e2e"
   },
   "devEngines": {
     "packageManager": {
