@@ -358,9 +358,17 @@ async def run_forensics_job(ctx, code: str, language: str) -> dict:
     return metrics
 
 
+REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+
+
 class WorkerSettings:
+    """arq worker: run `arq worker.WorkerSettings` from apps/api.
+
+    Uses the same REDIS_URL as the API (it previously read REDIS_HOST /
+    REDIS_PORT, so a configured REDIS_URL was silently ignored here).
+    """
+
     functions = [run_forensics_job]
-    redis_settings = RedisSettings(
-        host=os.getenv("REDIS_HOST", "127.0.0.1"),
-        port=int(os.getenv("REDIS_PORT", 6379)),
-    )
+    redis_settings = RedisSettings.from_dsn(REDIS_URL)
+    # Keep results long enough for clients to poll /jobs/{id}.
+    keep_result = 3600

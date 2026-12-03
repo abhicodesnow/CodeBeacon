@@ -2,14 +2,18 @@ import os
 import re
 import hmac
 import json
+import time
+import asyncio
 import hashlib
+import dataclasses
 from pathlib import Path
 from typing import List, Optional
 
-import redis
 import httpx
+import redis.asyncio as aioredis
 from arq import create_pool
-from arq.jobs import Job
+from arq.connections import ArqRedis
+from arq.jobs import Job, JobStatus
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -18,7 +22,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 import sandbox
-from worker import extract_code_forensics, fetch_llm_review, WorkerSettings
+from worker import REDIS_URL, extract_code_forensics, fetch_llm_review, WorkerSettings
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -65,15 +69,71 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-CodeBeacon-Key"],
 )
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
-redis_client = None
-try:
-    rc = redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=1)
-    rc.ping()
-    redis_client = rc
-    print(f"[CodeBeacon API] Connected to Redis at {REDIS_URL}")
-except Exception as e:
-    print(f"[CodeBeacon API] Redis cache unavailable: {e}")
+class _RedisCache:
+    """Optional analysis cache. Redis being down never fails a request.
+
+    After a failure the cache is skipped for RETRY_AFTER_S seconds, so a
+    missing Redis costs one short connect timeout instead of one per request.
+    """
+
+    RETRY_AFTER_S = 30.0
+
+    def __init__(self, url: str):
+        self._client = aioredis.from_url(url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1)
+        self._skip_until = 0.0
+        self._warned = False
+
+    def _failed(self, exc: Exception) -> None:
+        self._skip_until = time.monotonic() + self.RETRY_AFTER_S
+        if not self._warned:
+            print(f"[CodeBeacon API] Redis cache unavailable ({exc}); continuing without cache.")
+            self._warned = True
+
+    async def get(self, key: str) -> Optional[str]:
+        if time.monotonic() < self._skip_until:
+            return None
+        try:
+            value = await self._client.get(key)
+            self._warned = False
+            return value
+        except Exception as exc:
+            self._failed(exc)
+            return None
+
+    async def set(self, key: str, value: str, ttl_s: int) -> None:
+        if time.monotonic() < self._skip_until:
+            return
+        try:
+            await self._client.setex(key, ttl_s, value)
+        except Exception as exc:
+            self._failed(exc)
+
+
+cache = _RedisCache(REDIS_URL)
+
+# arq connection pool for background analysis jobs, created on first use and
+# reused. The API fails fast (no retries) so a missing Redis returns a 503
+# quickly; the worker process itself keeps arq's default retry behaviour.
+_queue_pool: Optional[ArqRedis] = None
+_queue_lock = asyncio.Lock()
+_QUEUE_SETTINGS = dataclasses.replace(WorkerSettings.redis_settings, conn_retries=0, conn_timeout=1)
+
+
+async def get_queue() -> ArqRedis:
+    global _queue_pool
+    async with _queue_lock:
+        if _queue_pool is None:
+            try:
+                _queue_pool = await create_pool(_QUEUE_SETTINGS)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        f"Background analysis needs Redis at {REDIS_URL}, which is not reachable ({exc}). "
+                        "Start it with `docker compose up -d redis` or use POST /analyze."
+                    ),
+                )
+        return _queue_pool
 
 
 MAX_CODE_CHARS = 200_000
@@ -163,23 +223,15 @@ async def analyze_code(payload: AnalyzeRequest):
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
 
     cache_key = f"codebeacon:analyze:v5:{payload.language}:{hashlib.sha256(payload.code.encode()).hexdigest()}"
-    if redis_client:
-        try:
-            cached = redis_client.get(cache_key)
-            if cached:
-                return {"status": "success", "cached": True, "data": json.loads(cached)}
-        except Exception:
-            pass
+    cached = await cache.get(cache_key)
+    if cached:
+        return {"status": "success", "cached": True, "data": json.loads(cached)}
 
     # Lizard parsing is CPU-bound: keep it off the event loop.
     metrics = await run_in_threadpool(extract_code_forensics, payload.code, payload.language)
     metrics["ai_review"] = await fetch_llm_review(payload.code, payload.language, metrics)
 
-    if redis_client:
-        try:
-            redis_client.setex(cache_key, 3600, json.dumps(metrics))
-        except Exception:
-            pass
+    await cache.set(cache_key, json.dumps(metrics), 3600)
 
     return {"status": "success", "cached": False, "data": metrics}
 
@@ -293,22 +345,35 @@ async def generate_with_groq(payload: GenerateRequest):
 
 @app.post("/analyze/async")
 async def analyze_code_async(payload: AnalyzeRequest):
+    """Queue an analysis for the arq worker (run `arq worker.WorkerSettings` in apps/api)."""
     if not payload.code.strip():
         raise HTTPException(status_code=400, detail="Code snippet cannot be empty.")
-    pool = await create_pool(WorkerSettings.redis_settings)
-    job = await pool.enqueue_job("run_forensics_job", payload.code, payload.language)
+    queue = await get_queue()
+    try:
+        job = await queue.enqueue_job("run_forensics_job", payload.code, payload.language)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Could not queue the job: Redis error ({exc}).")
+    if job is None:  # only happens for a duplicate explicit job id
+        raise HTTPException(status_code=409, detail="An identical job is already queued.")
     return {"status": "queued", "job_id": job.job_id}
 
 
 @app.get("/jobs/{job_id}")
 async def get_job_result(job_id: str):
-    pool = await create_pool(WorkerSettings.redis_settings)
-    job = Job(job_id, pool)
-    status = await job.status()
-    if status == "complete":
-        result = await job.result()
-        return {"status": "complete", "data": result}
-    return {"status": status}
+    queue = await get_queue()
+    job = Job(job_id, queue)
+    try:
+        status = await job.status()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Could not read the job: Redis error ({exc}).")
+    if status == JobStatus.not_found:
+        raise HTTPException(status_code=404, detail="Job not found (unknown id or result expired).")
+    if status != JobStatus.complete:
+        return {"status": status.value}
+    info = await job.result_info()
+    if info is not None and not info.success:
+        return {"status": "failed", "error": str(info.result)}
+    return {"status": "complete", "data": info.result if info is not None else None}
 
 
 @app.post("/execute")

@@ -78,8 +78,8 @@ When `CODEBEACON_API_KEY` is set, every endpoint except `/health` requires an `X
 | `POST` | `/execute` | Compiles and executes source code in a resource-limited sandbox against custom `stdin`, returning `stdout`, `stderr`, exit code, and execution time in ms. |
 | `POST` | `/generate` | Generates code for a natural-language task with Groq Llama-3.3 (requires `GROQ_API_KEY`). |
 | `POST` | `/refactor` | Automatically patches static hazards and complexity bottlenecks using Groq Llama-3.3 or the deterministic local fixer. |
-| `POST` | `/analyze/async` | Enqueues a background analysis job via `arq` and Redis. |
-| `GET` | `/jobs/{job_id}` | Polls the status and result of an asynchronous `arq` analysis job. |
+| `POST` | `/analyze/async` | Enqueues a background analysis job via `arq` and Redis (needs the `arq worker.WorkerSettings` process; `503` if Redis is unreachable). |
+| `GET` | `/jobs/{job_id}` | Polls an `arq` job: `queued` / `in_progress` / `complete` (with `data`) / `failed`; `404` for unknown or expired ids. |
 
 ---
 
@@ -132,6 +132,9 @@ python3 ../../packages/ml/train_bug_probability.py
 python3 -m pytest tests
 
 uvicorn main:app --reload --host 127.0.0.1 --port 8000
+
+# Optional, in another terminal: the background worker behind POST /analyze/async
+arq worker.WorkerSettings
 ```
 Check `http://127.0.0.1:8000/health`: `sandbox.isolated` should be `true`. On a machine without bubblewrap or user namespaces (for example macOS), you can set `SANDBOX_ALLOW_UNISOLATED=1` in `.env` for **trusted local development only**. Code then runs with resource limits and as an unprivileged user where possible, but can read your files.
 
