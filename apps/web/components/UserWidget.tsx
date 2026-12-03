@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { createClient } from '../utils/supabase/client';
 import AuthModal from './AuthModal';
 import ProfileSettingsModal from './ProfileSettingsModal';
@@ -13,14 +14,8 @@ const DefaultAvatar = () => (
   </div>
 );
 
-// NEW: Accept Vim state props from page.tsx
-interface UserWidgetProps {
-  vimMode: boolean;
-  setVimMode: (val: boolean) => void;
-}
-
-export default function UserWidget({ vimMode, setVimMode }: UserWidgetProps) {
-  const [user, setUser] = useState<any>(null);
+export default function UserWidget() {
+  const [user, setUser] = useState<User | null>(null);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [defaultIsSignUp, setDefaultIsSignUp] = useState(false);
@@ -29,6 +24,8 @@ export default function UserWidget({ vimMode, setVimMode }: UserWidgetProps) {
   
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<'profile' | 'settings'>('profile');
+  // Bumped on every open so the modals remount with fresh form state.
+  const [modalKey, setModalKey] = useState(0);
   
   const dropdownRef = useRef<HTMLDivElement>(null);
   const supabase = createClient();
@@ -71,11 +68,13 @@ export default function UserWidget({ vimMode, setVimMode }: UserWidgetProps) {
   };
 
   const openAuthModal = (isSignUp: boolean) => {
+    setModalKey((k) => k + 1);
     setDefaultIsSignUp(isSignUp);
     setIsAuthModalOpen(true);
   };
 
   const openProfileSettings = (tab: 'profile' | 'settings') => {
+    setModalKey((k) => k + 1);
     setProfileModalTab(tab);
     setIsProfileModalOpen(true);
     setIsDropdownOpen(false); 
@@ -106,6 +105,7 @@ export default function UserWidget({ vimMode, setVimMode }: UserWidgetProps) {
             className="w-10 h-10 rounded-full overflow-hidden border-2 border-gray-700 hover:border-blue-500 transition-colors shadow-lg focus:outline-none flex items-center justify-center bg-[#141414]"
           >
             {avatarUrl && !imgError ? (
+              // eslint-disable-next-line @next/next/no-img-element -- remote provider avatars, no next/image domain config
               <img src={avatarUrl} alt="Profile" className="w-full h-full object-cover" referrerPolicy="no-referrer" onError={() => setImgError(true)} />
             ) : (
               <DefaultAvatar />
@@ -141,16 +141,19 @@ export default function UserWidget({ vimMode, setVimMode }: UserWidgetProps) {
         </div>
       )}
 
-      <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} defaultIsSignUp={defaultIsSignUp} />
-      
-      {/* NEW: Pass the props down to the modal */}
-      <ProfileSettingsModal 
-        isOpen={isProfileModalOpen} 
-        onClose={() => setIsProfileModalOpen(false)} 
-        user={user} 
-        initialTab={profileModalTab} 
-        vimMode={vimMode}
-        setVimMode={setVimMode}
+      <AuthModal
+        key={`auth-${modalKey}`}
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        defaultIsSignUp={defaultIsSignUp}
+      />
+
+      <ProfileSettingsModal
+        key={`profile-${modalKey}`}
+        isOpen={isProfileModalOpen}
+        onClose={() => setIsProfileModalOpen(false)}
+        user={user}
+        initialTab={profileModalTab}
       />
     </div>
   );

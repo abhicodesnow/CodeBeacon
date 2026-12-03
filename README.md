@@ -59,6 +59,8 @@ CodeBeacon is designed so that diagnostics and refactoring never crash if an ext
 * **Layer 3 (Automated Hazard Refactoring Fallback):** The `/refactor` endpoint uses Llama-3.3 to patch memory, overflow, and complexity hazards while preserving I/O behavior, falling back to `deterministic_local_refactor()` (automated regex AST patching for C++ fast I/O, `snprintf`/`fgets` bounds checking, 64-bit `long long` upgrades, and Python `sys.stdin` aliasing) when offline.
 
 ### 4. Interactive Monaco IDE & Isolated Sandbox
+* **Vim Mode & Editor Settings:** Full Vim emulation via `monaco-vim` (motions, operators, registers, `:` commands), plus word wrap, minimap and font size, saved in the browser. Monaco is bundled with the app (no CDN download at runtime).
+* **AI Code Generation:** The "✨ AI Generate" panel turns a description into code with Groq Llama-3.3, optionally using the current editor code as context.
 * **Inline Squiggly Diagnostics:** Synchronizes backend line diagnostics directly into Monaco Editor's `setModelMarkers` API with error, warning, and info severity levels.
 * **Interactive Hotspot Navigation:** Clicking any row in the Function-Level AST Hotspots table smoothly scrolls the editor to that function's definition and focuses the cursor.
 * **Local File Import & Drag-and-Drop:** Supports importing or dragging `.cpp`, `.py`, `.java`, `.js`, `.rs`, and `.rust` files directly into the workspace with automatic language detection.

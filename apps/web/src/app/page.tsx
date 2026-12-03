@@ -1,11 +1,17 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react';
+import type * as Monaco from 'monaco-editor';
+import type { User } from '@supabase/supabase-js';
 import UserWidget from '../../components/UserWidget';
 import AiGeneratePanel from '../../components/AiGeneratePanel';
 import { saveSnippetAnalysis, getSnippetHistory, deleteSnippet, setSnippetVisibility } from './actions';
 import { createClient } from '../../utils/supabase/client';
+import { useEditorPrefs } from '../lib/editorPrefs';
+import { ensureLocalMonaco } from '../lib/monacoSetup';
+
+type HistoryItem = Awaited<ReturnType<typeof getSnippetHistory>>[number];
 
 const LANGUAGE_NAMES = {
   cpp: "C++",
@@ -133,22 +139,60 @@ export default function CodeBeaconDebugger() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   
-  const [vimMode, setVimMode] = useState(false);
-  const [vimState, setVimState] = useState<'NORMAL' | 'INSERT'>('INSERT');
-  const vimModeRef = useRef(vimMode);
-  const vimStateRef = useRef(vimState);
-  const editorRef = useRef<any>(null);
-  const monacoRef = useRef<any>(null);
+  // Vim mode, word wrap, minimap and font size, persisted in localStorage.
+  const editorPrefs = useEditorPrefs();
+  const vimMode = editorPrefs.vimMode;
+  const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  const monacoRef = useRef<typeof Monaco | null>(null);
+  const [editorInstance, setEditorInstance] = useState<Monaco.editor.IStandaloneCodeEditor | null>(null);
+  const [monacoReady, setMonacoReady] = useState(false);
+  const vimStatusRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  
-  const [mouse, setMouse] = useState({ offsetX: 0, offsetY: 0, clientX: -1000, clientY: -1000 });
 
-  const [history, setHistory] = useState<any[]>([]);
-  const [sessionUser, setSessionUser] = useState<any>(null);
+  // Parallax background: updated through CSS variables in an animation frame,
+  // so moving the mouse no longer re-renders this whole component.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const parallaxFrame = useRef<number | null>(null);
 
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [sessionUser, setSessionUser] = useState<User | null>(null);
+
+  // Load the Monaco build bundled with the app (no CDN download).
   useEffect(() => {
-    vimModeRef.current = vimMode;
-  }, [vimMode]);
+    let cancelled = false;
+    ensureLocalMonaco()
+      .then(() => {
+        if (!cancelled) setMonacoReady(true);
+      })
+      .catch((err) => console.error('Failed to load the code editor:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Real Vim emulation (motions, operators, registers, :commands) via monaco-vim.
+  useEffect(() => {
+    if (!vimMode || !editorInstance || !vimStatusRef.current) return;
+    let cancelled = false;
+    let vim: { dispose: () => void } | null = null;
+    const statusNode = vimStatusRef.current;
+    import('monaco-vim')
+      .then(({ initVimMode }) => {
+        if (!cancelled) vim = initVimMode(editorInstance, statusNode);
+      })
+      .catch((err) => console.error('Failed to start Vim mode:', err));
+    return () => {
+      cancelled = true;
+      vim?.dispose();
+    };
+  }, [vimMode, editorInstance]);
+
+  useEffect(
+    () => () => {
+      if (parallaxFrame.current !== null) cancelAnimationFrame(parallaxFrame.current);
+    },
+    []
+  );
 
   // Real compiler/runtime versions and sandbox state, instead of a hard-coded list.
   useEffect(() => {
@@ -166,10 +210,6 @@ export default function CodeBeaconDebugger() {
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    vimStateRef.current = vimState;
-  }, [vimState]);
 
   useEffect(() => {
     let isMounted = true;
@@ -229,22 +269,6 @@ export default function CodeBeaconDebugger() {
   }, [isFullscreen]);
 
   useEffect(() => {
-    if (!editorRef.current) return;
-    const editor = editorRef.current;
-    try {
-      if (vimMode) {
-        setVimState('NORMAL');
-        editor.updateOptions({ cursorStyle: 'block', readOnly: true });
-      } else {
-        setVimState('INSERT');
-        editor.updateOptions({ cursorStyle: 'line', readOnly: false });
-      }
-    } catch {
-      // Ignore if editor is mid-mount
-    }
-  }, [vimMode]);
-
-  useEffect(() => {
     if (!editorRef.current || !monacoRef.current) return;
 
     const timer = setTimeout(() => {
@@ -253,8 +277,8 @@ export default function CodeBeaconDebugger() {
         const monaco = monacoRef.current;
         if (!editor || !monaco) return;
 
-        const model = editor.getModel?.();
-        if (!model || (typeof model.isDisposed === 'function' && model.isDisposed())) {
+        const model = editor.getModel();
+        if (!model || model.isDisposed()) {
           return;
         }
 
@@ -269,10 +293,10 @@ export default function CodeBeaconDebugger() {
           const maxCol = Math.max(1, model.getLineMaxColumn(safeLine));
           const severity =
             d.severity === 'error'
-              ? (monaco.MarkerSeverity?.Error ?? 8)
+              ? monaco.MarkerSeverity.Error
               : d.severity === 'warning'
-              ? (monaco.MarkerSeverity?.Warning ?? 4)
-              : (monaco.MarkerSeverity?.Info ?? 2);
+              ? monaco.MarkerSeverity.Warning
+              : monaco.MarkerSeverity.Info;
 
           return {
             startLineNumber: safeLine,
@@ -291,7 +315,7 @@ export default function CodeBeaconDebugger() {
     }, 50);
 
     return () => clearTimeout(timer);
-  }, [forensics, language]);
+  }, [forensics, language, editorInstance]);
 
   const toolchainVersion = sandboxStatus?.versions?.[language] ?? null;
   const toolchainMissing = sandboxStatus ? sandboxStatus.toolchains?.[language] === false : false;
@@ -463,7 +487,7 @@ export default function CodeBeaconDebugger() {
     }
   };
 
-  const handleLoadHistoryItem = (item: any) => {
+  const handleLoadHistoryItem = (item: HistoryItem) => {
     setForensics(null);
     setRefactorSummary(null);
     setCurrentScanId(item.id || null);
@@ -616,12 +640,17 @@ export default function CodeBeaconDebugger() {
 
   const handleMouseMove = (e: React.MouseEvent) => {
     const { clientX, clientY } = e;
-    const offsetX = (clientX - window.innerWidth / 2) / 40; 
-    const offsetY = (clientY - window.innerHeight / 2) / 40;
-    setMouse({ offsetX, offsetY, clientX, clientY });
+    if (parallaxFrame.current !== null) return;
+    parallaxFrame.current = requestAnimationFrame(() => {
+      parallaxFrame.current = null;
+      const root = rootRef.current;
+      if (!root) return;
+      root.style.setProperty('--parallax-x', `${(clientX - window.innerWidth / 2) / 40}px`);
+      root.style.setProperty('--parallax-y', `${(clientY - window.innerHeight / 2) / 40}px`);
+    });
   };
 
-  const handleEditorWillMount = (monaco: any) => {
+  const handleEditorWillMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco;
     monaco.editor.defineTheme('vscode-dark-plus', {
       base: 'vs-dark',
@@ -650,41 +679,27 @@ export default function CodeBeaconDebugger() {
     });
   };
 
-  const handleEditorDidMount = (editor: any, monaco: any) => {
+  const handleEditorDidMount: OnMount = (editor, monaco) => {
     setEditorTheme('vscode-dark-plus');
     editorRef.current = editor;
-    if (monaco) monacoRef.current = monaco;
-
-    editor.onKeyDown((e: any) => {
-      if (!vimModeRef.current) return;
-
-      if (vimStateRef.current === 'NORMAL' && e.browserEvent.key === 'i') {
-        e.preventDefault();
-        e.stopPropagation();
-        setVimState('INSERT');
-        editor.updateOptions({ cursorStyle: 'line', readOnly: false });
-      } else if (vimStateRef.current === 'INSERT' && e.browserEvent.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setVimState('NORMAL');
-        editor.updateOptions({ cursorStyle: 'block', readOnly: true });
-      }
-    });
+    monacoRef.current = monaco;
+    setEditorInstance(editor);
   };
 
   return (
-    <div 
+    <div
+      ref={rootRef}
       className="flex h-screen w-full bg-black text-gray-200 font-sans overflow-hidden relative"
       onMouseMove={handleMouseMove}
     >
       <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
         <div 
           className="absolute inset-[-50px] bg-[radial-gradient(rgba(59,130,246,0.8)_1px,transparent_1px)] [background-size:20px_20px] blur-[2px] opacity-30 transition-transform duration-75 ease-out pointer-events-none"
-          style={{ transform: `translate(${mouse.offsetX * 0.5}px, ${mouse.offsetY * 0.5}px)` }}
+          style={{ transform: 'translate(calc(var(--parallax-x, 0px) * 0.5), calc(var(--parallax-y, 0px) * 0.5))' }}
         ></div>
         <div 
           className="absolute inset-[-50px] bg-[radial-gradient(#4a4a4a_1px,transparent_1px)] [background-size:20px_20px] opacity-70 transition-transform duration-75 ease-out pointer-events-none"
-          style={{ transform: `translate(${mouse.offsetX}px, ${mouse.offsetY}px)` }}
+          style={{ transform: 'translate(var(--parallax-x, 0px), var(--parallax-y, 0px))' }}
         ></div>
         <div className="absolute top-[-10%] left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-blue-600/15 blur-[120px] rounded-full pointer-events-none"></div>
       </div>
@@ -777,7 +792,7 @@ export default function CodeBeaconDebugger() {
             </div>
           </div>
           <div className="flex items-center space-x-5">
-            <UserWidget vimMode={vimMode} setVimMode={setVimMode} />
+            <UserWidget />
           </div>
         </header>
 
@@ -947,6 +962,7 @@ export default function CodeBeaconDebugger() {
                 <div className={`relative w-full transition-all duration-700 ${
                   isFullscreen ? 'flex-1 rounded-xl overflow-hidden border border-gray-700/60 shadow-2xl' : 'h-[350px] rounded-lg overflow-hidden border border-gray-800/50'
                 }`}>
+                  {monacoReady ? (
                   <Editor
                     height="100%"
                     language={MONACO_LANGUAGES[language]}
@@ -956,8 +972,9 @@ export default function CodeBeaconDebugger() {
                     beforeMount={handleEditorWillMount}
                     onMount={handleEditorDidMount}
                     options={{
-                      minimap: { enabled: false },
-                      fontSize: 15,
+                      minimap: { enabled: editorPrefs.minimap },
+                      wordWrap: editorPrefs.wordWrap ? 'on' : 'off',
+                      fontSize: editorPrefs.fontSize,
                       fontFamily: "'Fira Code', 'JetBrains Mono', 'Consolas', monospace",
                       fontLigatures: true,
                       padding: { top: 20 },
@@ -974,6 +991,11 @@ export default function CodeBeaconDebugger() {
                       </div>
                     }
                   />
+                  ) : (
+                    <div className="flex items-center justify-center h-full text-gray-500 text-sm">
+                      Initializing Editor...
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1018,9 +1040,11 @@ export default function CodeBeaconDebugger() {
                 )}
                 
                 {vimMode && (
-                  <div className="font-mono text-[10px] font-bold text-blue-400 tracking-widest ml-4 bg-blue-900/20 px-2 py-1 rounded">
-                    --{vimState}--
-                  </div>
+                  <div
+                    ref={vimStatusRef}
+                    className="cb-vim-status font-mono text-[11px] font-bold text-blue-400 tracking-wide ml-4 bg-blue-900/20 px-2 py-1 rounded min-w-[7rem]"
+                    title="Vim mode (change in Settings)"
+                  />
                 )}
                 
                 {error && <p className="text-red-400 text-sm font-medium">{error}</p>}

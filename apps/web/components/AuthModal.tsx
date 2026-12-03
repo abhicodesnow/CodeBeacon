@@ -1,8 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createClient } from '../utils/supabase/client';
+import { useIsClient } from '../src/lib/useIsClient';
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -10,8 +15,9 @@ interface AuthModalProps {
   defaultIsSignUp?: boolean;
 }
 
+/** The parent remounts this (via `key`) each time it opens, which resets the form. */
 export default function AuthModal({ isOpen, onClose, defaultIsSignUp = false }: AuthModalProps) {
-  const [mounted, setMounted] = useState(false);
+  const isClient = useIsClient();
   const [isSignUp, setIsSignUp] = useState(defaultIsSignUp);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,21 +27,8 @@ export default function AuthModal({ isOpen, onClose, defaultIsSignUp = false }: 
 
   const supabase = createClient();
 
-  // Ensures the portal only renders on the client to prevent hydration errors
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
-    if (isOpen) {
-      setIsSignUp(defaultIsSignUp);
-      setError(null);
-      setSuccess(null);
-    }
-  }, [defaultIsSignUp, isOpen]);
-
-  // If the modal is closed OR the component hasn't mounted in the browser yet, render nothing
-  if (!isOpen || !mounted) return null;
+  // Portals need document.body, so render nothing on the server / during hydration.
+  if (!isOpen || !isClient) return null;
 
   // --- Email/Password Auth ---
   const handleAuth = async (e: React.FormEvent) => {
@@ -46,7 +39,13 @@ export default function AuthModal({ isOpen, onClose, defaultIsSignUp = false }: 
 
     try {
       if (isSignUp) {
-        const { error } = await supabase.auth.signUp({ email, password });
+        // Send the confirmation link through /auth/callback, which exchanges the
+        // PKCE code for a session (otherwise confirming leaves the user signed out).
+        const { error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+        });
         if (error) throw error;
         setSuccess('Check your email for the confirmation link!');
       } else {
@@ -54,8 +53,8 @@ export default function AuthModal({ isOpen, onClose, defaultIsSignUp = false }: 
         if (error) throw error;
         onClose();
       }
-    } catch (err: any) {
-      setError(err.message || 'An error occurred during authentication.');
+    } catch (err) {
+      setError(errorMessage(err, 'An error occurred during authentication.'));
     } finally {
       setLoading(false);
     }
@@ -73,8 +72,8 @@ export default function AuthModal({ isOpen, onClose, defaultIsSignUp = false }: 
         },
       });
       if (error) throw error;
-    } catch (err: any) {
-      setError(err.message || `Failed to initialize ${provider} login. Check Supabase Redirect URLs.`);
+    } catch (err) {
+      setError(errorMessage(err, `Failed to initialize ${provider} login. Check Supabase Redirect URLs.`));
       setLoading(false);
     }
   };
