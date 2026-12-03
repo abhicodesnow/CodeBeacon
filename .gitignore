@@ -10,3 +10,6 @@ docker-volumes/
 .env
 __pycache__/
 *.pyc
+
+# Redis snapshots from running redis-server locally
+*.rdb
