@@ -7,6 +7,14 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 
+// Pick up DATABASE_URL from the repository's root .env when it is not
+// already set in the environment (Node 20.12+).
+try {
+  process.loadEnvFile(fileURLToPath(new URL("../../.env", import.meta.url)));
+} catch {
+  // No root .env: rely on the environment / default below.
+}
+
 const connectionString =
   process.env.DATABASE_URL || "postgres://postgres:password@localhost:5432/codebeacon";
 
