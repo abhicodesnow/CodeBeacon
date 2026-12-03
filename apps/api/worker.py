@@ -210,10 +210,13 @@ def extract_code_forensics(code: str, language: str) -> dict:
                 max_depth = max(max_depth, current_depth)
             elif char == '}':
                 current_depth = max(0, current_depth - 1)
-        parsed_loop_depth = code_scan.max_loop_nesting(stripped_code, language)
-        if parsed_loop_depth is None:  # pathological nesting: old approximation
-            parsed_loop_depth = min(max_depth, len(re.findall(r'\b(for|while)\s*\(', stripped_code)))
-        max_loop_depth = parsed_loop_depth
+        parsed = code_scan.nesting_metrics(stripped_code, language)
+        if parsed is None:  # pathological nesting: fall back to brace counting
+            max_loop_depth = min(max_depth, len(re.findall(r'\b(for|while)\s*\(', stripped_code)))
+        else:
+            # Brace-less bodies (`for (..) for (..) x;`) count as nesting levels too.
+            max_loop_depth, parsed_nest = parsed
+            max_depth = max(max_depth, parsed_nest)
 
     recursion = code_scan.recursion_kind(stripped_code, functions_breakdown)
 

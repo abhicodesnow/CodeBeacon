@@ -165,7 +165,8 @@ class _LoopNesting:
         self.rust = language == "rs"
         self.js = language == "js"
         self.loop_macros = set(loop_macros)
-        self.max = 0
+        self.max = 0  # deepest loop nesting
+        self.max_nest = 0  # deepest block nesting
 
     # -- helpers ---------------------------------------------------------
     def tok(self, i: int) -> str:
@@ -204,22 +205,27 @@ class _LoopNesting:
         return False
 
     # -- grammar ---------------------------------------------------------
-    def block(self, i: int, depth: int) -> int:
+    # `depth` counts enclosing loops (for Big-O); `nest` counts enclosing
+    # blocks, where a brace-less control-statement body counts as one level,
+    # so `for (..) for (..) x;` nests as deeply as its braced equivalent.
+    def block(self, i: int, depth: int, nest: int) -> int:
         i += 1  # '{'
+        inner = nest + 1
+        self.max_nest = max(self.max_nest, inner)
         while i < self.n and self.t[i] != "}":
-            i = self.statement(i, depth)
+            i = self.statement(i, depth, inner)
         return i + 1
 
-    def statement(self, i: int, depth: int) -> int:
+    def statement(self, i: int, depth: int, nest: int) -> int:
         t = self.t[i]
         if t == "{":
-            return self.block(i, depth)
+            return self.block(i, depth, nest)
         if t == ";":
             return i + 1
         if self.is_loop(i):
-            return self.loop(i, depth)
+            return self.loop(i, depth, nest)
         if not self.rust and t == "do":
-            i = self._body(i + 1, depth + 1)
+            i = self._body(i + 1, depth + 1, nest)
             if self.tok(i) == "while":
                 i = self.skip_parens(i + 1)
                 if self.tok(i) == ";":
@@ -230,17 +236,25 @@ class _LoopNesting:
             if self.tok(i) == "constexpr":
                 i += 1
             i = self.skip_parens(i)
-            i = self._body(i, depth)
+            i = self._body(i, depth, nest)
             if self.tok(i) == "else":
-                i = self._body(i + 1, depth)
+                if self.tok(i + 1) == "if":  # `else if` chains stay at the same level
+                    return self.statement(i + 1, depth, nest)
+                i = self._body(i + 1, depth, nest)
             return i
-        return self.generic(i, depth)
+        return self.generic(i, depth, nest)
 
-    def _body(self, i: int, depth: int) -> int:
+    def _body(self, i: int, depth: int, nest: int) -> int:
+        """Body of a control statement: a block adds its own level, a lone statement one."""
         self.max = max(self.max, depth)
-        return self.statement(i, depth) if i < self.n else i
+        if i >= self.n:
+            return i
+        if self.t[i] == "{":
+            return self.block(i, depth, nest)
+        self.max_nest = max(self.max_nest, nest + 1)
+        return self.statement(i, depth, nest + 1)
 
-    def generic(self, i: int, depth: int) -> int:
+    def generic(self, i: int, depth: int, nest: int) -> int:
         start = i
         paren = 0
         while i < self.n:
@@ -248,10 +262,10 @@ class _LoopNesting:
             if t == "}":
                 return i if i > start else i + 1
             if t == "{":
-                i = self.block(i, depth)
+                i = self.block(i, depth, nest)
                 continue
             if self.is_loop(i) or (t == "do" and not self.rust):
-                i = self.statement(i, depth)
+                i = self.statement(i, depth, nest)
                 continue
             if t in "([":
                 paren += 1
@@ -262,7 +276,7 @@ class _LoopNesting:
             i += 1
         return i
 
-    def loop(self, i: int, depth: int) -> int:
+    def loop(self, i: int, depth: int, nest: int) -> int:
         inner = depth + 1
         self.max = max(self.max, inner)
         if self.rust:
@@ -276,8 +290,8 @@ class _LoopNesting:
                     paren -= 1
                 elif t == "{":
                     if paren <= 0:
-                        return self.block(i, inner)
-                    i = self.block(i, depth)  # closure inside the loop header
+                        return self.block(i, inner, nest)
+                    i = self.block(i, depth, nest)  # closure inside the loop header
                     continue
                 elif t in (";", "}") and paren <= 0:
                     return i
@@ -287,17 +301,21 @@ class _LoopNesting:
         if self.tok(i) == "await":
             i += 1
         i = self.skip_parens(i)
-        return self._body(i, inner)
+        return self._body(i, inner, nest)
 
-    def run(self) -> int:
+    def run(self) -> tuple[int, int]:
         i = 0
         while i < self.n:
-            i = self.statement(i, 0)
-        return self.max
+            i = self.statement(i, 0, 0)
+        return self.max, self.max_nest
 
 
-def max_loop_nesting(stripped: str, language: str) -> Optional[int]:
-    """Deepest loop nesting in C-like ``stripped`` code, or None if unknown."""
+def nesting_metrics(stripped: str, language: str) -> Optional[tuple[int, int]]:
+    """(deepest loop nesting, deepest block nesting) for C-like ``stripped`` code.
+
+    None for other languages or pathologically deep code (the caller then
+    falls back to plain brace counting).
+    """
     if language not in C_LIKE:
         return None
     try:
@@ -305,6 +323,12 @@ def max_loop_nesting(stripped: str, language: str) -> Optional[int]:
         return _LoopNesting(_TOKEN_RE.findall(code), language, loop_macros).run()
     except RecursionError:
         return None
+
+
+def max_loop_nesting(stripped: str, language: str) -> Optional[int]:
+    """Deepest loop nesting in C-like ``stripped`` code, or None if unknown."""
+    metrics = nesting_metrics(stripped, language)
+    return metrics[0] if metrics else None
 
 
 # --------------------------------------------------------------------------

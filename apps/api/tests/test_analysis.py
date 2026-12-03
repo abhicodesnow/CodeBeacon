@@ -106,3 +106,15 @@ def test_pathological_nesting_does_not_crash():
 def test_string_literals_do_not_change_brace_depth():
     rust = analyze('fn main(){ println!("{{{{{}}}}}", 1); }', "rs")
     assert rust["max_nesting_depth"] == 1
+
+
+def test_nesting_depth_counts_braceless_bodies_like_braced_ones():
+    braceless = analyze("int f(int n){ int s=0;\n for(int i=0;i<n;i++)\n  for(int j=0;j<n;j++)\n   s+=i;\n return s; }")
+    braced = analyze("int f(int n){ int s=0; for(int i=0;i<n;i++){ for(int j=0;j<n;j++){ s+=i; } } return s; }")
+    python = analyze("def f(n):\n    s = 0\n    for i in range(n):\n        for j in range(n):\n            s += i\n    return s", "py")
+    assert braceless["max_nesting_depth"] == braced["max_nesting_depth"] == python["max_nesting_depth"] == 3
+
+
+def test_else_if_chains_do_not_inflate_nesting():
+    chain = "int g(int x){ if(x==1) return 1; else if(x==2) return 2; else if(x==3) return 3; else if(x==4) return 4; else return 5; }"
+    assert analyze(chain)["max_nesting_depth"] == 2
