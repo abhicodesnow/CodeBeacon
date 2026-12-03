@@ -1,5 +1,6 @@
 import os
 import re
+import hmac
 import json
 import hashlib
 from pathlib import Path
@@ -10,7 +11,8 @@ import httpx
 from arq import create_pool
 from arq.jobs import Job
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -23,12 +25,44 @@ load_dotenv(BASE_DIR / ".env")
 
 app = FastAPI(title="CodeBeacon Forensics & Execution Engine")
 
+# Shared secret between the Next.js server-side proxy and this API. When set,
+# every endpoint except the public ones below requires the X-CodeBeacon-Key
+# header. Browsers never see it: they talk to /api/backend/* on the web app.
+API_KEY = os.getenv("CODEBEACON_API_KEY", "").strip()
+PUBLIC_PATHS = {"/health", "/docs", "/openapi.json", "/docs/oauth2-redirect"}
+
+if not API_KEY:
+    print(
+        "[CodeBeacon API] WARNING: CODEBEACON_API_KEY is not set, so the API accepts "
+        "unauthenticated requests. Set it (and the same value in the web app) for any "
+        "deployment reachable by others."
+    )
+
+
+@app.middleware("http")
+async def require_api_key(request: Request, call_next):
+    if API_KEY and request.method != "OPTIONS" and request.url.path not in PUBLIC_PATHS:
+        supplied = request.headers.get("x-codebeacon-key", "")
+        if not hmac.compare_digest(supplied.encode(), API_KEY.encode()):
+            return JSONResponse({"detail": "Invalid or missing API key."}, status_code=401)
+    return await call_next(request)
+
+
+# Only needed for tools calling the API straight from a browser; the web app
+# itself goes through its server-side proxy. Comma-separated list of origins.
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    if o.strip()
+]
+
+# Added last so it wraps the auth middleware (401s still carry CORS headers).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-CodeBeacon-Key"],
 )
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")

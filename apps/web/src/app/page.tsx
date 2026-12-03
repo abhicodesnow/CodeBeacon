@@ -84,18 +84,11 @@ interface ExecutionResult {
   exec_time_ms: number;
 }
 
+// All API calls go through the web app's server-side proxy, which adds the
+// shared API key. There is deliberately no direct-to-127.0.0.1 fallback: in
+// production that would target the visitor's own machine.
 async function postBackend(endpoint: string, payload: unknown) {
-  try {
-    const res = await fetch(`/api/backend${endpoint}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) return res;
-  } catch {
-    // Fallback to direct localhost call
-  }
-  return fetch(`http://127.0.0.1:8000${endpoint}`, {
+  return fetch(`/api/backend${endpoint}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
