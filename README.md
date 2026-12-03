@@ -1,71 +1,112 @@
-# CodeBeacon — AI Code Forensics & Isolated Execution Sandbox
+# CodeBeacon: Code Forensics IDE & Isolated Execution Sandbox
 
-CodeBeacon is a full-stack static analysis, machine learning code risk prediction, and multi-language execution sandbox engineered for competitive programmers and systems developers. It combines deterministic Abstract Syntax Tree (AST) forensics, a local Random Forest classifier, LLM-assisted diagnostic reviews, and a resource-capped Linux execution environment inside a modern web IDE.
+[![CI](https://github.com/abhicodesnow/CodeBeacon/actions/workflows/ci.yml/badge.svg)](https://github.com/abhicodesnow/CodeBeacon/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+CodeBeacon is a full-stack web IDE for competitive programmers and systems developers. It analyzes C++, Python, Java, JavaScript and Rust for complexity, safety hazards and estimated Big-O, scores bug risk with a local Random Forest model, adds an LLM (or offline) code review, and runs code against custom input inside an isolated Linux sandbox.
+
+![CodeBeacon IDE: inline diagnostics and the forensics report](docs/screenshots/ide.png)
+
+## Highlights
+
+* **Static analysis for 5 languages**: per-function complexity hotspots, comment- and string-aware hazard detection, and a Big-O estimate from a statement-level loop parser, shown as inline squiggles in a Monaco editor.
+* **Isolated execution sandbox**: every compile and run happens in fresh Linux namespaces via bubblewrap (no network, no host filesystem, empty environment, unprivileged user) with CPU, memory, output and process limits.
+* **Risk scoring and reviews**: a local scikit-learn Random Forest, plus a Groq Llama 3.3 review with an offline fallback, and a conservative auto-fixer for common hazards.
+* **Product features**: real Vim mode, AI code generation, file import and drag-and-drop, scan history, opt-in public report links, JSON export.
+* **Security by default**: an API-key-protected backend behind a server-side proxy, per-visitor rate limits, private-by-default reports with server-side access checks.
+* **Tested**: 70+ pytest tests (including sandbox escape attempts) and a Playwright browser test, all run in GitHub Actions.
+
+## Tech Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| Frontend | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, Monaco Editor, monaco-vim |
+| Backend | FastAPI (Python 3.12), lizard, scikit-learn, httpx, arq |
+| Data & auth | PostgreSQL with Drizzle ORM, Redis, Supabase Auth (email, or GitHub, Google, X and Discord OAuth) |
+| Sandbox | bubblewrap (Linux user/PID/network/mount namespaces), POSIX rlimits |
+| AI (optional) | Groq Cloud, `llama-3.3-70b-versatile` |
+| Tooling | pnpm workspaces, pytest, Playwright, ESLint, GitHub Actions |
 
 ---
 
-## System Architecture & Engineering Design
+## Architecture
 
-CodeBeacon is structured as a Turborepo/pnpm monorepo with a clear separation between local machine learning inference, static AST parsing, and cloud LLM code reviews:
+CodeBeacon is a pnpm-workspace monorepo. The browser only talks to the Next.js app; the app's server-side proxy forwards requests to the FastAPI service with a shared API key.
 
 ```text
 CodeBeacon/
 ├── apps/
-│   ├── web/                  # Next.js 16 App Router, React 19, Tailwind CSS, Monaco IDE
-│   │   ├── components/       # AuthModal, ProfileSettingsModal, UserWidget
-│   │   ├── src/app/          # Main IDE (page.tsx), Server Actions (actions.ts), Share Route (/scan/[id])
-│   │   └── utils/supabase/   # Supabase SSR & Browser OAuth clients
-│   └── api/                  # FastAPI Engine, Lizard AST Parser, ARQ Worker, Execution Sandbox
-│       ├── main.py           # REST API (/analyze, /execute, /refactor, /generate, /analyze/async, /health)
-│       ├── worker.py         # AST Forensics, Random Forest Inference, Groq Llama-3.3 Review
-│       ├── sandbox.py        # Isolated, resource-capped async code execution (bubblewrap)
-│       ├── sandbox_launcher.py # Per-run helper: rlimits, privilege drop, exec into bwrap
-│       ├── tests/            # pytest suite (sandbox isolation, auth, ML model)
-│       ├── requirements.txt  # Python dependencies
-│       └── Dockerfile        # Multi-language compiler container (g++, rustc, javac, node, python3, bwrap)
+│   ├── web/                        # Next.js 16 IDE (see apps/web/README.md)
+│   │   ├── components/             # CodeEditor, EditorToolbar, ReportCard, IoTerminal, HistorySidebar,
+│   │   │                           # AiGeneratePanel, AuthModal, ProfileSettingsModal, UserWidget
+│   │   ├── src/app/                # IDE page, Server Actions, /scan/[id] reports, /api/backend proxy, auth callback
+│   │   ├── src/lib/                # Shared types, editor preferences, local Monaco setup, data access
+│   │   ├── src/proxy.ts            # Supabase session refresh on each request
+│   │   └── e2e/                    # Playwright browser smoke test
+│   └── api/                        # FastAPI service
+│       ├── main.py                 # Endpoints, API-key auth, CORS, rate limits, Redis cache, job queue
+│       ├── worker.py               # Forensics pipeline, Random Forest inference, reviews, arq worker
+│       ├── code_scan.py            # Comment/string stripping, loop-nesting parser, recursion and hazard checks
+│       ├── local_refactor.py       # Offline auto-fixer
+│       ├── sandbox.py              # Async, isolated, resource-capped execution
+│       ├── sandbox_launcher.py     # Per-run helper: rlimits, privilege drop, exec into bubblewrap
+│       ├── tests/                  # pytest suite
+│       └── Dockerfile              # g++, rustc, JDK, Node.js, Python and bubblewrap
 ├── packages/
-│   ├── database/             # Drizzle ORM PostgreSQL schema, client, SQL migrations, migrate script
-│   ├── ml/                   # Random Forest training script + models/bug_probability_rf.joblib
-│   └── tsconfig/             # Shared TypeScript configurations
-└── docker-compose.yml        # Local PostgreSQL 15 and Redis 7 services
+│   ├── database/                   # Drizzle schema, SQL migrations, migrate script
+│   ├── ml/                         # Random Forest training script and models/bug_probability_rf.joblib
+│   └── tsconfig/                   # Shared TypeScript config
+├── docker-compose.yml              # Local PostgreSQL and Redis
+└── .github/workflows/ci.yml        # API tests, web checks, migrations, browser test
 ```
 
 ---
 
 ## Core Capabilities
 
-### 1. Multi-Language Static & AST Forensics
-* **Supported Languages:** C++ (`g++`), Python (`python3`), Java (`javac`/`java`), JavaScript (`node`), and Rust (`rustc`).
-* **Function-Level Hotspot Extraction:** Uses `lizard` and Python's `ast` module to compute per-function Cyclomatic Complexity (CCN), Non-Commenting Lines of Code (NLOC), token count, parameter count, and exact line ranges (`start_line` to `end_line`).
-* **Line-Level Static Hazard Detection:** Scans source code line-by-line for unsafe C buffer operations (`gets`, `strcpy`, `strcat`, `sprintf`), raw unfreed heap allocations (`new` without `delete` or smart pointers), 32-bit signed integer overflows near 64-bit constants (`1e18`, `LLONG_MAX`), unbuffered C++ I/O (`cin` without `ios::sync_with_stdio(false)`, `endl` flushes), explicit division by zero, and unsafe dynamic execution (`eval`, `exec`).
-* **Asymptotic Big-O Estimation:** Infers Time Complexity ($O(1)$, $O(N)$, $O(N \log N)$, $O(N^2)$, $O(N^k)$, $O(2^N)$) and Space Complexity from loop nesting depth, sorting calls, heap/tree data structures, multidimensional allocations, and recursive call graphs.
+### 1. Multi-Language Static Analysis
+* **Supported languages:** C++ (`g++`), Python (`python3`), Java (`javac`/`java`), JavaScript (`node`) and Rust (`rustc`).
+* **Function-level hotspots:** `lizard` and Python's `ast` compute per-function cyclomatic complexity (CCN), non-comment lines of code (NLOC), tokens, parameters and line ranges. Clicking a hotspot jumps to it in the editor.
+* **Hazard detection:** unsafe C buffer calls (`gets`, `strcpy`, `strcat`, `sprintf`), `new` without `delete` or smart pointers, a 32-bit `int` initialized above `INT_MAX` (honouring `#define int long long`), unbuffered `cin` and `endl` flushes, literal division or modulo by zero, and `eval`/`exec` in Python. Comments and string literals are ignored.
+* **Big-O estimate:** time complexity ($O(1)$, $O(N)$, $O(N \log N)$, $O(N^k)$, $O(2^N)$) and space complexity from a statement-level loop-nesting parser (brace-less bodies, `do`/`while`, range-for and `for...of`, Rust loops, C++ `rep(i, n)` macros), sorting and heap usage, 2-D allocations, and self-recursion (branching vs. memoized). These are heuristics, not proofs.
 
-### 2. Local Machine Learning Bug Probability & Risk Attribution
-* **6-Feature Random Forest Classifier:** Evaluates code correctness locally using `scikit-learn` (`packages/ml/models/bug_probability_rf.joblib`) across six extracted features. The model is trained on synthetic data labelled by a calibrated risk formula (`packages/ml/train_bug_probability.py`), not on real bug history:
-  1. Non-Commenting Lines of Code (`loc`)
-  2. Peak/Total Cyclomatic Complexity (`cyclomatic_complexity`)
-  3. Token Count (`token_count`)
-  4. Maximum Function Parameters (`max_params`)
-  5. Control-Flow Nesting Depth (`max_depth`)
-  6. Static Hazard Count (`len(diagnostics)`)
-* **Maintainability Index (0–100):** Computed via the Halstead Volume and Cyclomatic Complexity formula:
+### 2. Bug-Risk Score
+* **Random Forest classifier** (`packages/ml/models/bug_probability_rf.joblib`) over six features: NLOC, cyclomatic complexity, tokens, max parameters, nesting depth and hazard count. It is trained on **synthetic data** labelled by a calibrated risk formula (`packages/ml/train_bug_probability.py`), not on real bug history.
+* **Maintainability index (0-100):**
   $$MI = \max\left(0, \min\left(100, \frac{171 - 5.2 \ln(V) - 0.23 \cdot CCN - 16.2 \ln(LOC)}{171} \times 100\right)\right)$$
-* **Explainable Risk Breakdown:** Attributes total risk into four normalized percentage bars on the frontend: **Branching (CCN)**, **Nesting Depth**, **Static Hazards**, and **Code Volume**.
+  where $V$ approximates Halstead volume as code length × log2(distinct words).
+* **Risk breakdown:** the share of branching, nesting, hazards and code volume in the heuristic risk formula. These are formula weights, not per-prediction model attributions.
 
-### 3. Three-Layer Fault Tolerance
-CodeBeacon is designed so that diagnostics and refactoring never crash if an external API or model binary is unavailable:
-* **Layer 1 (ML Prediction Fallback):** If the `.joblib` model binary is missing, fails to load, or is not a 6-feature classifier, `worker.py` logs why and automatically falls back to a calibrated deterministic AST risk scoring formula.
-* **Layer 2 (Diagnostic Review Fallback):** When `GROQ_API_KEY` is configured, `worker.py` queries `llama-3.3-70b-versatile` on Groq Cloud for a 3-point engineering code review. If offline or unconfigured, `synthesize_local_review()` generates a structured, line-referenced review directly from the AST metrics.
-* **Layer 3 (Automated Hazard Refactoring Fallback):** The `/refactor` endpoint uses Llama-3.3 to patch memory, overflow, and complexity hazards while preserving I/O behavior, falling back to `deterministic_local_refactor()` (automated regex AST patching for C++ fast I/O, `snprintf`/`fgets` bounds checking, 64-bit `long long` upgrades, and Python `sys.stdin` aliasing) when offline.
+### 3. Graceful Degradation
+* **Model:** if the model file is missing, fails to load, or is not a 6-feature classifier, the worker logs why and uses the deterministic risk formula.
+* **Review:** with `GROQ_API_KEY`, `llama-3.3-70b-versatile` writes a 3-point review; otherwise an offline review is generated from the analysis. The UI labels which one you got.
+* **Auto-fix:** `/refactor` asks Llama 3.3 to patch hazards; offline, `local_refactor.py` applies comment- and string-aware fixes (C++ fast I/O, `snprintf`/`fgets` for real `char` arrays, widening overflowing `int`s, fast Python input) and reports only the fixes it applied.
 
-### 4. Interactive Monaco IDE & Isolated Sandbox
-* **Vim Mode & Editor Settings:** Full Vim emulation via `monaco-vim` (motions, operators, registers, `:` commands), plus word wrap, minimap and font size, saved in the browser. Monaco is bundled with the app (no CDN download at runtime).
-* **AI Code Generation:** The "✨ AI Generate" panel turns a description into code with Groq Llama-3.3, optionally using the current editor code as context.
-* **Inline Squiggly Diagnostics:** Synchronizes backend line diagnostics directly into Monaco Editor's `setModelMarkers` API with error, warning, and info severity levels.
-* **Interactive Hotspot Navigation:** Clicking any row in the Function-Level AST Hotspots table smoothly scrolls the editor to that function's definition and focuses the cursor.
-* **Local File Import & Drag-and-Drop:** Supports importing or dragging `.cpp`, `.py`, `.java`, `.js`, `.rs`, and `.rust` files directly into the workspace with automatic language detection.
-* **Isolated Execution Sandbox:** Compiles and runs code against custom `stdin` inside [bubblewrap](https://github.com/containers/bubblewrap) with fresh user, PID, network, IPC and mount namespaces: no network, no host filesystem (only read-only toolchains and a private `/box` directory), an empty environment (server secrets never reach user code), and an unprivileged `nobody` user when the API runs as root. Limits: 3 s CPU / 5 s wall clock (4 s / 6 s for Java and JavaScript), 256 MB memory via `RLIMIT_DATA` (JVM/V8 heaps capped with `-Xmx256m` / `--max-old-space-size=256`), 4 MB output, 256 processes. Runs are async and capped at `SANDBOX_MAX_CONCURRENT` concurrent executions. If isolation is not available, `/execute` returns `503` instead of running code unsafely.
-* **Persistent History & Shareable Reports:** Authenticated users (via Supabase OAuth or email) have their scans persisted to PostgreSQL via Drizzle ORM, with one-click JSON export. Reports are private by default; "Share Report Link" makes one public at `/scan/[id]` (not indexed by search engines) and "Make Private" turns the link off again.
+### 4. IDE & Sandbox
+* **Monaco editor** bundled with the app (no CDN at runtime) with inline diagnostics, full **Vim mode** via `monaco-vim`, and word wrap, minimap and font-size settings saved in the browser.
+* **AI code generation** panel (Groq Llama 3.3), optionally using the current code as context.
+* **File import and drag-and-drop** for `.cpp`, `.py`, `.java`, `.js`, `.rs` with language detection.
+* **Real toolchain versions** reported by the server; C++17/20/23 is passed to `g++`.
+* **Execution sandbox:** 3 s CPU / 5 s wall clock (4 s / 6 s for Java and JavaScript), 256 MB memory via `RLIMIT_DATA` (JVM/V8 heaps capped with `-Xmx256m` / `--max-old-space-size=256`), 4 MB output, 256 processes, capped concurrency. Status is reported as success, compile error, runtime error, time limit or output limit.
+* **History and sharing:** signed-in users' scans are stored in PostgreSQL. Reports are private by default; "Share Report Link" makes one public at `/scan/[id]` (not indexed by search engines) and "Make Private" turns it off.
+
+![Running Python in the sandbox with custom stdin](docs/screenshots/sandbox.png)
+
+<details>
+<summary>Full forensics report</summary>
+
+![Forensics report card](docs/screenshots/report.png)
+
+</details>
+
+---
+
+## Security Model
+
+* **Sandbox:** each compile and run step is launched through `sandbox_launcher.py` into bubblewrap with fresh user, PID, network, IPC, UTS and mount namespaces. User code sees only read-only toolchains and a private `/box` directory, gets an empty environment (server secrets never reach it), drops to `nobody` when the API runs as root, and is limited by CPU, memory, file-size, file-descriptor and process rlimits. Killing a run tears down its whole PID namespace. If isolation is unavailable, `/execute` returns `503` instead of running code unsafely.
+* **API access:** the browser never calls FastAPI directly. The Next.js route `/api/backend/*` allow-lists endpoints and attaches `CODEBEACON_API_KEY`; FastAPI rejects other requests (constant-time comparison) and restricts CORS to `ALLOWED_ORIGINS`.
+* **Abuse limits:** per-visitor rate limits on execution, generation, analysis and auto-fix; request size limits.
+* **Data access:** reports are private by default and readable only by their owner or, once shared, publicly; ownership is checked server-side for sharing and deletion. Supabase sessions are refreshed by `src/proxy.ts`.
 
 ---
 
@@ -96,8 +137,8 @@ When `CODEBEACON_API_KEY` is set, every endpoint except `/health` requires an `X
 
 ### 1. Clone & Install Dependencies
 ```bash
-git clone https://github.com/abhicodesnow/codebeacon.git
-cd codebeacon
+git clone https://github.com/abhicodesnow/CodeBeacon.git
+cd CodeBeacon
 pnpm install
 ```
 
@@ -145,13 +186,38 @@ In a new terminal window from the repository root:
 ```bash
 pnpm dev
 ```
-Root scripts: `pnpm dev`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm db:migrate`, `pnpm test:api`.
+Root scripts: `pnpm dev`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm db:migrate`, `pnpm test:api`, `pnpm test:e2e`.
 Open `http://localhost:3000` in your browser.
 
 ---
+
+---
+
+## Testing & CI
+
+| Command | What it covers |
+| :--- | :--- |
+| `pnpm test:api` | 70+ pytest tests: all five languages in the sandbox; isolation (no network, no host files, no secrets in the environment); fork, memory and output bombs; time limits; C++ standard selection; analysis heuristics (loop nesting, recursion, hazards); the offline auto-fixer (its output must still compile); API-key auth, CORS, rate limits, language validation; the job queue without Redis; and the shipped ML model. |
+| `pnpm test:e2e` | Playwright smoke test against a production build and the real API: imports a C++ file, runs diagnostics and checks the report and inline squiggles, then runs Python in the sandbox with custom stdin. Start the API and run `pnpm build` first. |
+| `pnpm lint` / `pnpm typecheck` | ESLint (Next.js rules) and TypeScript. |
+
+GitHub Actions runs four jobs on every push and pull request: the API tests (with bubblewrap enabled, so the isolation tests really run), web typecheck/lint/build, the database migrations applied twice against PostgreSQL plus a schema drift check, and the Playwright browser test.
 
 ## Production Deployment
 
 1. **FastAPI Execution Sandbox (`apps/api/Dockerfile`):** Build from the repository root (`docker build -f apps/api/Dockerfile .`). The image pre-installs `g++`, `rustc`, `default-jdk-headless`, `nodejs`, `python3` and `bubblewrap`. The sandbox needs user namespaces, which Docker's default seccomp/AppArmor profiles block. Run the container with `--security-opt seccomp=unconfined --security-opt apparmor=unconfined`, or use a VM-based host such as Fly.io machines. Otherwise `/health` reports `"isolated": false` and `/execute` returns `503`. Set `CODEBEACON_API_KEY`, `REDIS_URL`, `GROQ_API_KEY` and `ALLOWED_ORIGINS` in the container environment.
 2. **Next.js Frontend (`apps/web`):** Deploy to Vercel with root directory set to `apps/web`. Configure `DATABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `BACKEND_URL` (your deployed FastAPI URL) and the same `CODEBEACON_API_KEY` as the API.
 3. **Database:** Run `pnpm db:migrate` with the production `DATABASE_URL` before deploying a new version.
+
+---
+
+## Limitations
+
+* The bug-risk model is trained on synthetic data generated from a heuristic, so it approximates that heuristic rather than learning from real defects. Training it on a real defect dataset is the natural next step.
+* Big-O estimates, hazards and the auto-fixer are pattern-based heuristics; they can miss or misjudge unusual code.
+* Rate limits are kept in memory per API process; a multi-instance deployment would need a shared store such as Redis.
+* The sandbox needs Linux user namespaces (see Production Deployment); without them, code execution is disabled.
+
+## License
+
+[MIT](LICENSE)

@@ -150,7 +150,7 @@ export default function ProfileSettingsModal({ isOpen, onClose, user, initialTab
                     )}
                   </div>
                   <p className="text-xs text-gray-500 max-w-[16rem]">
-                    Your avatar comes from the account you signed in with (GitHub or Google). Change it there and sign in again to update it.
+                    Your avatar comes from the account you signed in with (for example GitHub or Google). Change it there and sign in again to update it.
                   </p>
                 </div>
 
