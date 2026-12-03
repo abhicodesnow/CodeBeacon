@@ -3,16 +3,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
 import UserWidget from '../../components/UserWidget';
+import AiGeneratePanel from '../../components/AiGeneratePanel';
 import { saveSnippetAnalysis, getSnippetHistory, deleteSnippet, setSnippetVisibility } from './actions';
 import { createClient } from '../../utils/supabase/client';
-
-const COMPILERS = {
-  cpp: ["GNU G++ 14.1 (C++23)", "GNU G++ 11.4 (C++17)", "Clang 18.1"],
-  py: ["Python 3.12.3", "Python 3.11.9", "Python 3.10.14"],
-  java: ["Java 21 (LTS)", "Java 17 (LTS)", "Java 11 (LTS)"],
-  js: ["Node.js 22.x", "Node.js 20.x (LTS)"],
-  rs: ["Rust 1.78.0", "Rust 1.75.0"],
-};
 
 const LANGUAGE_NAMES = {
   cpp: "C++",
@@ -22,6 +15,21 @@ const LANGUAGE_NAMES = {
   rs: "Rust"
 };
 
+type LanguageKey = keyof typeof LANGUAGE_NAMES;
+
+const CPP_STANDARD_LABELS: Record<string, string> = { 'c++17': 'C++17', 'c++20': 'C++20', 'c++23': 'C++23' };
+
+/** The sandbox part of GET /health: what the server can really compile and run. */
+interface SandboxStatus {
+  isolated: boolean;
+  unisolated_allowed: boolean;
+  reason: string | null;
+  toolchains: Partial<Record<LanguageKey, boolean>>;
+  versions: Partial<Record<LanguageKey, string | null>>;
+  cpp_standards: string[];
+  default_cpp_standard: string;
+}
+
 const MONACO_LANGUAGES = {
   cpp: "cpp",
   py: "python",
@@ -30,7 +38,7 @@ const MONACO_LANGUAGES = {
   rs: "rust"
 };
 
-const EXTENSION_TO_LANGUAGE: Record<string, keyof typeof COMPILERS> = {
+const EXTENSION_TO_LANGUAGE: Record<string, LanguageKey> = {
   '.cpp': 'cpp',
   '.py': 'py',
   '.java': 'java',
@@ -98,8 +106,10 @@ async function postBackend(endpoint: string, payload: unknown) {
 export default function CodeBeaconDebugger() {
   const [title, setTitle] = useState('');
   const [code, setCode] = useState('');
-  const [language, setLanguage] = useState<keyof typeof COMPILERS>('cpp');
-  const [version, setVersion] = useState(COMPILERS['cpp'][0]);
+  const [language, setLanguage] = useState<LanguageKey>('cpp');
+  const [cppStd, setCppStd] = useState('c++20');
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
+  const [showGenerate, setShowGenerate] = useState(false);
   
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
@@ -139,6 +149,23 @@ export default function CodeBeaconDebugger() {
   useEffect(() => {
     vimModeRef.current = vimMode;
   }, [vimMode]);
+
+  // Real compiler/runtime versions and sandbox state, instead of a hard-coded list.
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/backend/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (cancelled || !body?.sandbox) return;
+        const status = body.sandbox as SandboxStatus;
+        setSandboxStatus(status);
+        if (status.default_cpp_standard) setCppStd(status.default_cpp_standard);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     vimStateRef.current = vimState;
@@ -266,10 +293,16 @@ export default function CodeBeaconDebugger() {
     return () => clearTimeout(timer);
   }, [forensics, language]);
 
+  const toolchainVersion = sandboxStatus?.versions?.[language] ?? null;
+  const toolchainMissing = sandboxStatus ? sandboxStatus.toolchains?.[language] === false : false;
+  const executionDisabled = sandboxStatus ? !sandboxStatus.isolated && !sandboxStatus.unisolated_allowed : false;
+  const toolchainLabel =
+    language === 'cpp'
+      ? `${toolchainVersion ?? 'g++'} (${CPP_STANDARD_LABELS[cppStd] ?? cppStd})`
+      : toolchainVersion ?? LANGUAGE_NAMES[language];
+
   const handleLanguageChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const newLang = e.target.value as keyof typeof COMPILERS;
-    setLanguage(newLang);
-    setVersion(COMPILERS[newLang][0]); 
+    setLanguage(e.target.value as LanguageKey);
   };
 
   const processSelectedFile = (file: File) => {
@@ -293,7 +326,6 @@ export default function CodeBeaconDebugger() {
         setRefactorSummary(null);
         setError(null);
         setLanguage(detectedLang);
-        setVersion(COMPILERS[detectedLang][0]);
         setTitle(file.name);
         setCode(content);
       }
@@ -337,7 +369,7 @@ export default function CodeBeaconDebugger() {
     const reportPayload = {
       title: title || 'Untitled Snippet',
       language: LANGUAGE_NAMES[language],
-      compiler: version,
+      compiler: toolchainLabel,
       exportedAt: new Date().toISOString(),
       metrics: forensics,
       code,
@@ -438,10 +470,8 @@ export default function CodeBeaconDebugger() {
     setCurrentScanPublic(Boolean(item.isPublic));
     setTitle(item.title || 'Untitled Scan');
     setCode(item.code || '');
-    if (item.language in COMPILERS) {
-      const langKey = item.language as keyof typeof COMPILERS;
-      setLanguage(langKey);
-      setVersion(COMPILERS[langKey][0]);
+    if (item.language in LANGUAGE_NAMES) {
+      setLanguage(item.language as LanguageKey);
     }
     const prob = Number(item.bugProbability) || 0;
     setResult(prob);
@@ -489,7 +519,12 @@ export default function CodeBeaconDebugger() {
     setExecResult(null);
 
     try {
-      const response = await postBackend('/execute', { code, language, stdin });
+      const response = await postBackend('/execute', {
+        code,
+        language,
+        stdin,
+        ...(language === 'cpp' ? { cpp_std: cppStd } : {}),
+      });
       if (!response.ok) {
         // 503 = sandbox isolation unavailable, 429 = all slots busy, 401 = bad API key.
         const body = await response.json().catch(() => null);
@@ -773,20 +808,41 @@ export default function CodeBeaconDebugger() {
                   </div>
                 </div>
 
-                <div className="relative">
-                  <select
-                    value={version}
-                    onChange={(e) => setVersion(e.target.value)}
-                    className="appearance-none bg-[#1a1a1a] border border-gray-700 text-gray-400 text-sm font-medium rounded-md pl-4 pr-10 py-2 focus:outline-none focus:border-blue-500 transition-colors cursor-pointer"
-                  >
-                    {COMPILERS[language].map((ver) => (
-                      <option key={ver} value={ver}>{ver}</option>
-                    ))}
-                  </select>
-                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-gray-500">
-                    <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg>
+                {language === 'cpp' ? (
+                  <div className="relative" title="C++ language standard passed to g++ (-std=...)">
+                    <select
+                      value={cppStd}
+                      onChange={(e) => setCppStd(e.target.value)}
+                      className="appearance-none bg-[#1a1a1a] border border-gray-700 text-gray-400 text-sm font-medium rounded-md pl-4 pr-10 py-2 focus:outline-none focus:border-blue-500 transition-colors cursor-pointer"
+                    >
+                      {(sandboxStatus?.cpp_standards ?? ['c++17', 'c++20', 'c++23']).map((std) => (
+                        <option key={std} value={std}>
+                          {CPP_STANDARD_LABELS[std] ?? std}
+                          {toolchainVersion ? ` · ${toolchainVersion}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-gray-500">
+                      <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <span
+                    className={`text-sm font-medium rounded-md px-4 py-2 border ${toolchainMissing ? 'text-red-300 border-red-900/60 bg-red-950/20' : 'text-gray-400 border-gray-700 bg-[#1a1a1a]'}`}
+                    title="Runtime installed on the CodeBeacon server"
+                  >
+                    {toolchainMissing ? `${LANGUAGE_NAMES[language]}: not installed on server` : toolchainVersion ?? LANGUAGE_NAMES[language]}
+                  </span>
+                )}
+
+                {executionDisabled && (
+                  <span
+                    className="text-[11px] font-semibold text-yellow-300 border border-yellow-800/60 bg-yellow-950/20 rounded-md px-3 py-2"
+                    title={sandboxStatus?.reason ?? undefined}
+                  >
+                    Code Run disabled: sandbox isolation unavailable on server
+                  </span>
+                )}
 
                 <input
                   ref={fileInputRef}
@@ -806,6 +862,15 @@ export default function CodeBeaconDebugger() {
                   </svg>
                   <span>Import File</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowGenerate((prev) => !prev)}
+                  className={`text-xs font-semibold px-3.5 py-2 rounded-md border transition-colors cursor-pointer ${showGenerate ? 'text-white bg-purple-700/60 border-purple-500/70' : 'text-purple-300 hover:text-white bg-purple-950/40 hover:bg-purple-900/50 border-purple-700/50'}`}
+                  title="Generate code from a description (Groq Llama 3.3)"
+                >
+                  ✨ AI Generate
+                </button>
               </div>
 
               <button
@@ -816,6 +881,24 @@ export default function CodeBeaconDebugger() {
                 {showTerminal ? "Hide I/O Terminal" : "Open I/O Terminal"}
               </button>
             </div>
+
+            {showGenerate && (
+              <AiGeneratePanel
+                language={language}
+                languageName={LANGUAGE_NAMES[language]}
+                currentCode={code}
+                onClose={() => setShowGenerate(false)}
+                onGenerated={(generated) => {
+                  setCode(generated);
+                  setForensics(null);
+                  setResult(null);
+                  setCurrentScanId(null);
+                  setCurrentScanPublic(false);
+                  setRefactorSummary(null);
+                  setError(null);
+                }}
+              />
+            )}
 
             <div className="p-6 relative flex flex-col flex-1">
               

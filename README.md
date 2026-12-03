@@ -75,8 +75,8 @@ When `CODEBEACON_API_KEY` is set, every endpoint except `/health` requires an `X
 | :--- | :--- | :--- |
 | `GET` | `/health` | Returns service health plus sandbox status (isolation backend, available toolchains). Public. |
 | `POST` | `/analyze` | Extracts AST forensics, runs local Random Forest bug prediction, and returns Groq/AST code review (cached in Redis for 1 hour). |
-| `POST` | `/execute` | Compiles and executes source code in a resource-limited sandbox against custom `stdin`, returning `stdout`, `stderr`, exit code, and execution time in ms. |
-| `POST` | `/generate` | Generates code for a natural-language task with Groq Llama-3.3 (requires `GROQ_API_KEY`). |
+| `POST` | `/execute` | Compiles and runs code in the isolated sandbox against custom `stdin` (optional `cpp_std`: `c++17` / `c++20` / `c++23`), returning `status`, `stdout`, `stderr`, exit code and time in ms. |
+| `POST` | `/generate` | Generates code for a natural-language task with Groq Llama-3.3 (the "✨ AI Generate" panel; `503` without `GROQ_API_KEY`). |
 | `POST` | `/refactor` | Automatically patches static hazards and complexity bottlenecks using Groq Llama-3.3 or the deterministic local fixer. |
 | `POST` | `/analyze/async` | Enqueues a background analysis job via `arq` and Redis (needs the `arq worker.WorkerSettings` process; `503` if Redis is unreachable). |
 | `GET` | `/jobs/{job_id}` | Polls an `arq` job: `queued` / `in_progress` / `complete` (with `data`) / `failed`; `404` for unknown or expired ids. |

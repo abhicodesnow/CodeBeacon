@@ -98,3 +98,24 @@ def test_unsupported_language():
 def test_empty_code_rejected():
     resp = client.post("/execute", json={"code": "   ", "language": "py"})
     assert resp.status_code == 400
+
+
+@needs_isolation
+@pytest.mark.parametrize("std, expected", [("c++17", "201703"), ("c++20", "202002")])
+def test_cpp_standard_is_applied(std, expected):
+    if not STATUS["toolchains"]["cpp"]:
+        pytest.skip("g++ not installed")
+    resp = client.post(
+        "/execute",
+        json={"code": '#include <cstdio>\nint main(){ printf("%ld", __cplusplus); }', "language": "cpp", "cpp_std": std},
+    )
+    assert resp.json()["stdout"] == expected
+
+
+def test_invalid_cpp_standard_rejected():
+    resp = client.post("/execute", json={"code": "int main(){}", "language": "cpp", "cpp_std": "c++99 -fplugin=x"})
+    assert resp.status_code == 422
+
+
+def test_health_reports_versions():
+    assert set(STATUS["versions"]) == {"cpp", "py", "js", "rs", "java"}

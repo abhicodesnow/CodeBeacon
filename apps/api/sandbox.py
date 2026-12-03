@@ -25,6 +25,7 @@ import asyncio
 import glob
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -102,7 +103,7 @@ class LanguageSpec:
 LANGUAGES: dict[str, LanguageSpec] = {
     "cpp": LanguageSpec(
         source="main.cpp",
-        compile=["g++", "-O2", "-std=c++20", "-pipe", "main.cpp", "-o", "main.out"],
+        compile=["g++", "-O2", "-std={cpp_std}", "-pipe", "main.cpp", "-o", "main.out"],
         run=["./main.out"],
         run_limits=RUN_LIMITS,
     ),
@@ -125,6 +126,18 @@ LANGUAGES: dict[str, LanguageSpec] = {
         run=["java", *JVM_RUN_FLAGS, "-cp", ".", "Main"],
         run_limits=RUN_LIMITS_VM,
     ),
+}
+
+CPP_STANDARDS = ("c++17", "c++20", "c++23")
+DEFAULT_CPP_STD = "c++20"
+
+# How to ask each toolchain for its version (run on the host, once).
+VERSION_COMMANDS = {
+    "cpp": ("g++", ["--version"]),
+    "py": ("python3", ["--version"]),
+    "js": ("node", ["--version"]),
+    "rs": ("rustc", ["--version"]),
+    "java": ("java", ["--version"]),
 }
 
 SYSTEM_RO_DIRS = ["/usr"]
@@ -188,6 +201,20 @@ def _resolve_tool(name: str, need_world_access: bool) -> Optional[str]:
     return None
 
 
+def _pretty_version(lang: str, line: str) -> str:
+    """'x86_64-linux-gnu-g++-13 (Ubuntu 13.3.0-6ubuntu2) 13.3.0' -> 'g++ 13.3.0', etc."""
+    numbers = re.findall(r"\d+(?:\.\d+)+", line)
+    if lang == "cpp" and numbers:
+        return f"g++ {numbers[-1]}"
+    if lang == "js":
+        return f"Node.js {line.lstrip('v')}"
+    if lang == "rs" and numbers:
+        return f"rustc {numbers[0]}"
+    if lang == "java" and numbers:
+        return f"{'OpenJDK' if 'openjdk' in line.lower() else 'Java'} {numbers[0]}"
+    return line
+
+
 def _install_prefix(binary: str) -> str:
     """/opt/node22/bin/node -> /opt/node22 (the directory to mount read-only)."""
     bin_dir = os.path.dirname(binary)
@@ -213,6 +240,25 @@ class _Sandbox:
         if name not in self._tools:
             self._tools[name] = _resolve_tool(name, need_world_access=self.drop_privileges)
         return self._tools[name]
+
+    def versions(self) -> dict[str, Optional[str]]:
+        """First line of each toolchain's version output, e.g. 'g++ (Debian 12.2.0-14) 12.2.0'."""
+        out: dict[str, Optional[str]] = {}
+        for lang, (tool, args) in VERSION_COMMANDS.items():
+            path = self.tool(tool)
+            line = None
+            if path:
+                try:
+                    proc = subprocess.run(
+                        [path, *args], capture_output=True, text=True, timeout=10,
+                        env={"PATH": BASE_PATH, "LANG": "C.UTF-8"},
+                    )
+                    text = (proc.stdout or proc.stderr).strip()
+                    line = text.splitlines()[0].strip() if text else None
+                except Exception:
+                    line = None
+            out[lang] = _pretty_version(lang, line) if line else None
+        return out
 
     def toolchains(self) -> dict[str, bool]:
         out = {}
@@ -374,11 +420,15 @@ class _Sandbox:
             "reason": reason,
             "max_concurrent": MAX_CONCURRENT,
             "toolchains": self.toolchains(),
+            "versions": self.versions(),
+            "cpp_standards": list(CPP_STANDARDS),
+            "default_cpp_standard": DEFAULT_CPP_STD,
         }
 
     # ----- public API ---------------------------------------------------
-    async def execute(self, code: str, language: str, stdin: str) -> dict:
+    async def execute(self, code: str, language: str, stdin: str, cpp_std: Optional[str] = None) -> dict:
         spec = LANGUAGES[language]
+        std = cpp_std if cpp_std in CPP_STANDARDS else DEFAULT_CPP_STD
         status = await self.status()
         if not status["isolated"] and not self.allow_unisolated:
             raise SandboxUnavailable(
@@ -409,8 +459,9 @@ class _Sandbox:
                 compiler = self.tool(spec.compile[0])
                 if not compiler:
                     return _system_error(f"Compiler '{spec.compile[0]}' is not installed on the server.")
+                compile_args = [arg.format(cpp_std=std) for arg in spec.compile[1:]]
                 res = await self._spawn(
-                    [compiler, *spec.compile[1:]], COMPILE_LIMITS, box, work, [compiler], b"", isolated
+                    [compiler, *compile_args], COMPILE_LIMITS, box, work, [compiler], b"", isolated
                 )
                 if res["timed_out"] or res["signal"] in (signal.SIGXCPU, signal.SIGKILL):
                     return {
@@ -490,6 +541,6 @@ async def get_status() -> dict:
     return await sandbox.status()
 
 
-async def execute(code: str, language: str, stdin: str) -> dict:
-    return await sandbox.execute(code, language, stdin)
+async def execute(code: str, language: str, stdin: str, cpp_std: Optional[str] = None) -> dict:
+    return await sandbox.execute(code, language, stdin, cpp_std)
 

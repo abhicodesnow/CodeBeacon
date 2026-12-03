@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 import dataclasses
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 import httpx
 import redis.asyncio as aioredis
@@ -149,6 +149,8 @@ class ExecuteRequest(BaseModel):
     code: str = Field(max_length=MAX_CODE_CHARS)
     language: str = "cpp"
     stdin: str = Field(default="", max_length=MAX_STDIN_CHARS)
+    # C++ only; other languages ignore it.
+    cpp_std: Optional[Literal["c++17", "c++20", "c++23"]] = None
 
 
 class RefactorRequest(BaseModel):
@@ -284,6 +286,12 @@ async def refactor_code(payload: RefactorRequest):
     }
 
 
+def _strip_code_fences(code: str) -> str:
+    """Remove a ```lang ... ``` wrapper the model sometimes adds despite instructions."""
+    match = re.match(r"^\s*```[\w+#-]*[ \t]*\n(.*?)\n?```\s*$", code, re.DOTALL)
+    return match.group(1) if match else code
+
+
 @app.post("/generate")
 async def generate_with_groq(payload: GenerateRequest):
     if not payload.prompt.strip():
@@ -292,8 +300,8 @@ async def generate_with_groq(payload: GenerateRequest):
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         raise HTTPException(
-            status_code=400,
-            detail="GROQ_API_KEY is missing in your root .env file.",
+            status_code=503,
+            detail="AI generation is not configured on this server: set GROQ_API_KEY in the root .env file.",
         )
 
     lang_map = {"cpp": "C++", "py": "Python", "java": "Java", "js": "JavaScript", "rs": "Rust"}
@@ -329,18 +337,25 @@ async def generate_with_groq(payload: GenerateRequest):
                 },
             )
             if resp.status_code != 200:
-                raise HTTPException(status_code=resp.status_code, detail=resp.text)
+                # Never pass Groq's status through: its 401/429 would look like ours.
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Groq API returned HTTP {resp.status_code}: {resp.text[:300]}",
+                )
 
             parsed = json.loads(resp.json()["choices"][0]["message"]["content"])
+            generated = _strip_code_fences(str(parsed.get("code", "")))
+            if not generated.strip():
+                raise HTTPException(status_code=502, detail="Groq returned no code for this prompt. Try rephrasing it.")
             return {
                 "status": "success",
-                "code": parsed.get("code", ""),
+                "code": generated,
                 "explanation": parsed.get("explanation", "Generated with Groq Llama 3.3 70B."),
             }
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Groq generation failed: {e}")
+        raise HTTPException(status_code=502, detail=f"Groq generation failed: {e}")
 
 
 @app.post("/analyze/async")
@@ -383,7 +398,7 @@ async def execute_code(payload: ExecuteRequest):
     if payload.language not in sandbox.LANGUAGES:
         raise HTTPException(status_code=400, detail=f"Unsupported language: {payload.language}")
     try:
-        return await sandbox.execute(payload.code, payload.language, payload.stdin)
+        return await sandbox.execute(payload.code, payload.language, payload.stdin, payload.cpp_std)
     except sandbox.SandboxUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e))
     except sandbox.SandboxBusy as e:
